@@ -1,19 +1,59 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field, field_validator
+import secrets
+from datetime import datetime, timedelta
 
 from database import engine, Base, SessionLocal
-from models.usuario import Usuario
-from security import verify_password
+from models.usuario import Usuario, EstadoUsuario, RolUsuario
+from models.persona import Persona, TipoPersona
+from security import verify_password, hash_password
+from validaciones import (
+    ErrorCampo,
+    texto_obligatorio,
+    texto_opcional,
+    traducir_errores,
+    validar_password,
+)
 
+from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+
+SIMULAR_FALLO_REGISTRO = (
+    os.getenv("SIMULAR_FALLO_REGISTRO", "false").lower() == "true"
+)
+
+if SIMULAR_FALLO_REGISTRO:
+    print("MODO DEMOSTRACION: se simulara un fallo al registrar usuarios")
+
+print("MAIL_USERNAME:", os.getenv("MAIL_USERNAME"))
+print("MAIL_FROM:", os.getenv("MAIL_FROM"))
+print("MAIL_PASSWORD CARGADA:", bool(os.getenv("MAIL_PASSWORD")))
+print("LONGITUD PASSWORD:", len(os.getenv("MAIL_PASSWORD", "")))
+
+conf = ConnectionConfig(
+    MAIL_USERNAME=os.getenv("MAIL_USERNAME"),
+    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD"),
+    MAIL_FROM=os.getenv("MAIL_FROM"),
+    MAIL_PORT=int(os.getenv("MAIL_PORT", 587)),
+    MAIL_SERVER=os.getenv("MAIL_SERVER"),
+    MAIL_STARTTLS=os.getenv("MAIL_STARTTLS", "True") == "True",
+    MAIL_SSL_TLS=os.getenv("MAIL_SSL_TLS", "False") == "True",
+    USE_CREDENTIALS=True,
+)
 
 app = FastAPI(
     title="ReservaLab API",
     description="API para la gestion de reservas de laboratorios y recursos academicos",
     version="1.0.0"
 )
-
 
 app.add_middleware(
     CORSMiddleware,
@@ -23,8 +63,40 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 Base.metadata.create_all(bind=engine)
+
+
+@app.exception_handler(ErrorCampo)
+async def manejar_error_campo(request: Request, exc: ErrorCampo):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.mensaje,
+            "errores": {exc.campo: exc.mensaje}
+        }
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def manejar_errores_validacion(
+    request: Request,
+    exc: RequestValidationError
+):
+    errores = traducir_errores(exc.errors())
+
+    detalle = (
+        next(iter(errores.values()))
+        if errores
+        else "Los datos enviados no son válidos."
+    )
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": detalle,
+            "errores": errores
+        }
+    )
 
 
 class LoginRequest(BaseModel):
@@ -32,13 +104,99 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ValidacionesUsuario(BaseModel):
+    @field_validator("usuario", "nombre_completo", check_fields=False)
+    @classmethod
+    def validar_texto_obligatorio(cls, valor: str) -> str:
+        return texto_obligatorio(valor)
+
+    @field_validator("carrera", "curso", check_fields=False)
+    @classmethod
+    def validar_texto_opcional(cls, valor: str | None) -> str | None:
+        return texto_opcional(valor)
+
+
+class RegistroRequest(ValidacionesUsuario):
+    usuario: str = Field(max_length=50)
+    password: str
+    email: EmailStr
+    nombre_completo: str = Field(max_length=100)
+    tipo_persona: TipoPersona
+    carrera: str | None = Field(default=None, max_length=150)
+    curso: str | None = Field(default=None, max_length=30)
+
+    @field_validator("password")
+    @classmethod
+    def validar_password_registro(cls, valor: str) -> str:
+        return validar_password(valor)
+
+
+class ModificarUsuarioRequest(ValidacionesUsuario):
+    usuario: str = Field(max_length=50)
+    email: EmailStr
+    nombre_completo: str = Field(max_length=100)
+    tipo_persona: TipoPersona
+    carrera: str | None = Field(default=None, max_length=150)
+    curso: str | None = Field(default=None, max_length=30)
+
+
+class CambiarEstadoRequest(BaseModel):
+    estado: EstadoUsuario
+
+
+class RecuperarPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class RestablecerPasswordRequest(BaseModel):
+    token: str
+    nueva_password: str
+
+    @field_validator("token")
+    @classmethod
+    def validar_token(cls, valor: str) -> str:
+        return texto_obligatorio(valor)
+
+    @field_validator("nueva_password")
+    @classmethod
+    def validar_nueva_password(cls, valor: str) -> str:
+        return validar_password(valor)
+
+
 def get_db():
     db = SessionLocal()
-
     try:
         yield db
     finally:
         db.close()
+
+
+RESTRICCIONES_UNICAS = {
+    "usuarios_usuario_key": ("usuario", "El nombre de usuario ya existe"),
+    "usuarios_email_key": ("email", "El correo electrónico ya está registrado"),
+}
+
+
+def restriccion_violada(error: IntegrityError):
+    diagnostico = getattr(error.orig, "diag", None)
+    nombre = getattr(diagnostico, "constraint_name", None)
+
+    return RESTRICCIONES_UNICAS.get(nombre)
+
+
+def validar_datos_alumno(datos):
+    if datos.tipo_persona == TipoPersona.ALUMNO:
+        if not datos.carrera:
+            raise ErrorCampo("carrera", "Introduce la carrera.")
+
+        if not datos.curso:
+            raise ErrorCampo("curso", "Introduce el curso.")
+    else:
+        if datos.carrera or datos.curso:
+            raise ErrorCampo(
+                "tipo_persona",
+                "Carrera y curso solo corresponden a alumnos"
+            )
 
 
 @app.get("/")
@@ -48,9 +206,226 @@ def inicio():
     }
 
 
-@app.post("/login")
-def login(datos: LoginRequest, db: Session = Depends(get_db)):
+@app.post("/registro")
+def registro(
+    datos: RegistroRequest,
+    db: Session = Depends(get_db)
+):
+    # Transaccion: Persona + Usuario se guardan juntos o no se guarda nada
+    db.begin()
+    print("[TRANSACCION] BEGIN registro:", datos.usuario)
 
+    try:
+        usuario_existente = db.query(Usuario).filter(
+            Usuario.usuario == datos.usuario
+        ).first()
+
+        if usuario_existente:
+            raise ErrorCampo("usuario", "El nombre de usuario ya existe")
+
+        email_existente = db.query(Usuario).filter(
+            Usuario.email == datos.email
+        ).first()
+
+        if email_existente:
+            raise ErrorCampo(
+                "email",
+                "El correo electrónico ya está registrado"
+            )
+
+        validar_datos_alumno(datos)
+
+        persona = Persona(
+            nombre_completo=datos.nombre_completo,
+            tipo_persona=datos.tipo_persona,
+            carrera=datos.carrera,
+            curso=datos.curso
+        )
+
+        db.add(persona)
+        db.flush()
+        print("[TRANSACCION] Persona insertada, id:", persona.id)
+
+        usuario = Usuario(
+            usuario=None if SIMULAR_FALLO_REGISTRO else datos.usuario,
+            password=hash_password(datos.password),
+            email=datos.email,
+            persona_id=persona.id,
+            rol=RolUsuario.SOLICITANTE,
+            estado=EstadoUsuario.ACTIVO
+        )
+
+        db.add(usuario)
+        db.flush()
+        print("[TRANSACCION] Usuario insertado, id:", usuario.id)
+
+        respuesta = {
+            "mensaje": "Usuario registrado correctamente",
+            "usuario": usuario.usuario,
+            "rol": usuario.rol.value,
+            "estado": usuario.estado.value,
+            "persona": {
+                "id": persona.id,
+                "nombre_completo": persona.nombre_completo,
+                "tipo_persona": persona.tipo_persona.value,
+                "carrera": persona.carrera,
+                "curso": persona.curso
+            }
+        }
+
+        db.commit()
+        print("[TRANSACCION] COMMIT")
+
+    except Exception as error:
+        db.rollback()
+        print("[TRANSACCION] ROLLBACK:", type(error).__name__)
+
+        if isinstance(error, ErrorCampo):
+            raise
+
+        if isinstance(error, IntegrityError):
+            restriccion = restriccion_violada(error)
+
+            if restriccion:
+                campo, mensaje = restriccion
+                raise ErrorCampo(campo, mensaje)
+
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "No se pudo completar el registro. "
+                "La operación fue cancelada y no se guardó ningún dato."
+            )
+        )
+
+    return respuesta
+
+
+@app.get("/usuarios")
+def listar_usuarios(
+    db: Session = Depends(get_db)
+):
+    usuarios = db.query(Usuario).all()
+
+    resultado = []
+
+    for usuario in usuarios:
+        persona = usuario.persona
+
+        resultado.append({
+            "id": usuario.id,
+            "usuario": usuario.usuario,
+            "email": usuario.email,
+            "nombre_completo": persona.nombre_completo,
+            "tipo_persona": persona.tipo_persona.value,
+            "carrera": persona.carrera,
+            "curso": persona.curso,
+            "rol": usuario.rol.value,
+            "estado": usuario.estado.value
+        })
+
+    return resultado
+
+
+@app.put("/usuarios/{usuario_id}")
+def modificar_usuario(
+    usuario_id: int,
+    datos: ModificarUsuarioRequest,
+    db: Session = Depends(get_db)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.id == usuario_id
+    ).first()
+
+    if not usuario:
+        raise HTTPException(
+            status_code=404,
+            detail="Usuario no encontrado"
+        )
+
+    usuario_existente = db.query(Usuario).filter(
+        Usuario.usuario == datos.usuario,
+        Usuario.id != usuario_id
+    ).first()
+
+    if usuario_existente:
+        raise ErrorCampo("usuario", "El nombre de usuario ya existe")
+
+    email_existente = db.query(Usuario).filter(
+        Usuario.email == datos.email,
+        Usuario.id != usuario_id
+    ).first()
+
+    if email_existente:
+        raise ErrorCampo(
+            "email",
+            "El correo electrónico ya está registrado"
+        )
+
+    validar_datos_alumno(datos)
+
+    persona = usuario.persona
+
+    usuario.usuario = datos.usuario
+    usuario.email = datos.email
+
+    persona.nombre_completo = datos.nombre_completo
+    persona.tipo_persona = datos.tipo_persona
+    persona.carrera = datos.carrera
+    persona.curso = datos.curso
+
+    db.commit()
+    db.refresh(usuario)
+
+    return {
+        "mensaje": "Usuario modificado correctamente",
+        "usuario": usuario.usuario,
+        "email": usuario.email,
+        "rol": usuario.rol.value,
+        "estado": usuario.estado.value,
+        "persona": {
+            "id": persona.id,
+            "nombre_completo": persona.nombre_completo,
+            "tipo_persona": persona.tipo_persona.value,
+            "carrera": persona.carrera,
+            "curso": persona.curso
+        }
+    }
+
+
+@app.patch("/usuarios/{usuario_id}/estado")
+def cambiar_estado_usuario(
+    usuario_id: int,
+    datos: CambiarEstadoRequest,
+    db: Session = Depends(get_db)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.id == usuario_id
+    ).first()
+
+    if not usuario:
+        raise HTTPException(
+            status_code=404,
+            detail="Usuario no encontrado"
+        )
+
+    usuario.estado = datos.estado
+
+    db.commit()
+    db.refresh(usuario)
+
+    return {
+        "mensaje": "Estado del usuario actualizado correctamente",
+        "usuario": usuario.usuario,
+        "estado": usuario.estado.value
+    }
+
+
+@app.post("/login")
+def login(
+    datos: LoginRequest,
+    db: Session = Depends(get_db)
+):
     usuario = db.query(Usuario).filter(
         Usuario.usuario == datos.usuario
     ).first()
@@ -61,13 +436,115 @@ def login(datos: LoginRequest, db: Session = Depends(get_db)):
             detail="Usuario o contraseña incorrectos"
         )
 
-    if not verify_password(datos.password, usuario.password):
+    if not verify_password(
+        datos.password,
+        usuario.password
+    ):
         raise HTTPException(
             status_code=401,
             detail="Usuario o contraseña incorrectos"
         )
 
+    if usuario.estado != EstadoUsuario.ACTIVO:
+        raise HTTPException(
+            status_code=403,
+            detail="El usuario se encuentra inactivo"
+        )
+
+    persona = usuario.persona
+
     return {
         "mensaje": "Login exitoso",
-        "usuario": usuario.usuario
+        "usuario": usuario.usuario,
+        "rol": usuario.rol.value,
+        "estado": usuario.estado.value,
+        "persona": {
+            "id": persona.id,
+            "nombre_completo": persona.nombre_completo,
+            "tipo_persona": persona.tipo_persona.value,
+            "carrera": persona.carrera,
+            "curso": persona.curso
+        }
+    }
+
+
+@app.post("/recuperar-password")
+async def recuperar_password(
+    datos: RecuperarPasswordRequest,
+    db: Session = Depends(get_db)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.email == datos.email
+    ).first()
+
+    if not usuario:
+        raise HTTPException(
+            status_code=404,
+            detail="No existe un usuario asociado a ese correo"
+        )
+
+    token = secrets.token_urlsafe(32)
+
+    usuario.reset_token = token
+    usuario.reset_token_expira = datetime.utcnow() + timedelta(minutes=15)
+
+    db.commit()
+
+    mensaje = MessageSchema(
+        subject="Recuperación de contraseña - ReservaLab",
+        recipients=[usuario.email],
+        body=f"""
+Hola {usuario.usuario},
+
+Se solicitó un cambio de contraseña para tu cuenta de ReservaLab.
+
+Tu código de recuperación es:
+
+{token}
+
+Este código tiene una validez de 15 minutos.
+
+Si no solicitaste este cambio, podés ignorar este correo.
+
+Saludos,
+Equipo ReservaLab
+""",
+        subtype="plain"
+    )
+
+    fm = FastMail(conf)
+
+    await fm.send_message(mensaje)
+
+    return {
+        "mensaje": "Se ha enviado un código de recuperación al correo asociado a la cuenta."
+    }
+
+
+@app.post("/restablecer-password")
+def restablecer_password(
+    datos: RestablecerPasswordRequest,
+    db: Session = Depends(get_db)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.reset_token == datos.token
+    ).first()
+
+    if not usuario:
+        raise ErrorCampo("token", "Token de recuperación inválido")
+
+    if (
+        not usuario.reset_token_expira
+        or usuario.reset_token_expira < datetime.utcnow()
+    ):
+        raise ErrorCampo("token", "El token de recuperación ha expirado")
+
+    usuario.password = hash_password(datos.nueva_password)
+    usuario.reset_token = None
+    usuario.reset_token_expira = None
+
+    db.commit()
+
+    return {
+        "mensaje": "Contraseña restablecida correctamente"
     }
