@@ -1004,6 +1004,29 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
   }
 }
 
+class OpcionMenu {
+  final IconData icon;
+  final String titulo;
+  final String descripcion;
+  final VoidCallback? accion;
+
+  const OpcionMenu({
+    required this.icon,
+    required this.titulo,
+    required this.descripcion,
+    this.accion,
+  });
+
+  bool get disponible => accion != null;
+}
+
+class SeccionMenu {
+  final String titulo;
+  final List<OpcionMenu> opciones;
+
+  const SeccionMenu(this.titulo, this.opciones);
+}
+
 class PanelPrincipalPage extends StatelessWidget {
   final String usuario;
   final String rol;
@@ -1013,6 +1036,17 @@ class PanelPrincipalPage extends StatelessWidget {
     required this.usuario,
     required this.rol,
   });
+
+  String get nombreRol {
+    switch (rol) {
+      case 'ADMINISTRADOR':
+        return 'Administrador';
+      case 'SOLICITANTE':
+        return 'Solicitante';
+      default:
+        return rol;
+    }
+  }
 
   void mostrarModuloEnDesarrollo(
     BuildContext context,
@@ -1027,11 +1061,183 @@ class PanelPrincipalPage extends StatelessWidget {
     );
   }
 
+  List<SeccionMenu> menuSegunRol(BuildContext context) {
+    final seguridad = SeccionMenu(
+      'Seguridad',
+      [
+        const OpcionMenu(
+          icon: Icons.lock_clock,
+          titulo: 'Bloquear sesión',
+          descripcion:
+              'Bloquea la pantalla y pide la contraseña para continuar.',
+        ),
+        OpcionMenu(
+          icon: Icons.logout,
+          titulo: 'Cerrar sesión',
+          descripcion:
+              'Finaliza la sesión actual y vuelve al inicio de sesión.',
+          accion: () {
+            cerrarSesion(context);
+          },
+        ),
+      ],
+    );
+
+    if (rol == 'ADMINISTRADOR') {
+      return [
+        const SeccionMenu(
+          'Dashboard y Reportes',
+          [
+            OpcionMenu(
+              icon: Icons.dashboard,
+              titulo: 'Dashboard',
+              descripcion:
+                  'Total de reservas y reservas pendientes, aprobadas, canceladas y finalizadas.',
+            ),
+            OpcionMenu(
+              icon: Icons.assessment,
+              titulo: 'Reporte de reservas',
+              descripcion: 'Reportes por fecha, recurso y estado de reserva.',
+            ),
+            OpcionMenu(
+              icon: Icons.history,
+              titulo: 'Historial de cambios',
+              descripcion:
+                  'Registro de los cambios realizados sobre las reservas.',
+            ),
+          ],
+        ),
+        SeccionMenu(
+          'Administración',
+          [
+            OpcionMenu(
+              icon: Icons.people,
+              titulo: 'Mantenimiento de usuarios',
+              descripcion: 'Alta, baja, modificación y consulta de usuarios.',
+              accion: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => UsuariosPage(
+                      usuario: usuario,
+                      rol: rol,
+                    ),
+                  ),
+                );
+              },
+            ),
+            const OpcionMenu(
+              icon: Icons.inventory_2,
+              titulo: 'Mantenimiento de recursos',
+              descripcion:
+                  'Administración de laboratorios y recursos académicos.',
+            ),
+          ],
+        ),
+        const SeccionMenu(
+          'Gestión de Reservas',
+          [
+            OpcionMenu(
+              icon: Icons.event_available,
+              titulo: 'Gestión de solicitudes',
+              descripcion: 'Revisión y respuesta a las solicitudes de reserva.',
+            ),
+            OpcionMenu(
+              icon: Icons.pending_actions,
+              titulo: 'Gestión de estados',
+              descripcion:
+                  'Reservas pendientes, aprobadas, rechazadas, canceladas y finalizadas.',
+            ),
+          ],
+        ),
+        seguridad,
+      ];
+    }
+
+    if (rol == 'SOLICITANTE') {
+      return [
+        const SeccionMenu(
+          'Dashboard',
+          [
+            OpcionMenu(
+              icon: Icons.dashboard,
+              titulo: 'Dashboard',
+              descripcion: 'Información relacionada con tus reservas.',
+            ),
+          ],
+        ),
+        const SeccionMenu(
+          'Gestión de Reservas',
+          [
+            OpcionMenu(
+              icon: Icons.add_circle_outline,
+              titulo: 'Solicitar reserva',
+              descripcion: 'Registro de una nueva solicitud de reserva.',
+            ),
+            OpcionMenu(
+              icon: Icons.list_alt,
+              titulo: 'Consultar mis reservas',
+              descripcion: 'Consulta de tus reservas y su estado.',
+            ),
+            OpcionMenu(
+              icon: Icons.cancel_outlined,
+              titulo: 'Cancelar mis reservas',
+              descripcion: 'Cancelación de tus reservas cuando corresponda.',
+            ),
+          ],
+        ),
+        seguridad,
+      ];
+    }
+
+    return [seguridad];
+  }
+
+  Widget construirSeccion(BuildContext context, SeccionMenu seccion) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 24),
+        Text(
+          seccion.titulo,
+          style: const TextStyle(
+            fontSize: 21,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 12),
+        GridView.count(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisCount: MediaQuery.of(context).size.width > 800 ? 3 : 1,
+          crossAxisSpacing: 16,
+          mainAxisSpacing: 16,
+          childAspectRatio: 1.7,
+          children: [
+            for (final opcion in seccion.opciones)
+              ModuloCard(
+                icon: opcion.icon,
+                titulo: opcion.titulo,
+                descripcion: opcion.descripcion,
+                habilitado: opcion.disponible,
+                onTap: () {
+                  if (opcion.accion != null) {
+                    opcion.accion!();
+                    return;
+                  }
+
+                  mostrarModuloEnDesarrollo(context, opcion.titulo);
+                },
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!SesionUsuario.activa) return const LoginPage();
-
-    final esAdministrador = rol == 'ADMINISTRADOR';
 
     return Scaffold(
       appBar: AppBar(
@@ -1104,7 +1310,7 @@ class PanelPrincipalPage extends StatelessWidget {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Rol: $rol',
+                                'Rol: $nombreRol',
                                 style: const TextStyle(
                                   fontSize: 15,
                                 ),
@@ -1131,170 +1337,8 @@ class PanelPrincipalPage extends StatelessWidget {
                     fontSize: 16,
                   ),
                 ),
-                const SizedBox(height: 24),
-                const Text(
-                  'Administración',
-                  style: TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount:
-                      MediaQuery.of(context).size.width > 800 ? 3 : 1,
-                  crossAxisSpacing: 16,
-                  mainAxisSpacing: 16,
-                  childAspectRatio: 1.7,
-                  children: [
-                    ModuloCard(
-                      icon: Icons.people,
-                      titulo: 'Mantenimiento de usuarios',
-                      descripcion:
-                          'Alta, baja, modificación y consulta de usuarios.',
-                      habilitado: esAdministrador,
-                      onTap: () {
-                        if (!esAdministrador) {
-                          mostrarModuloEnDesarrollo(
-                            context,
-                            'El mantenimiento de usuarios',
-                          );
-                          return;
-                        }
-
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => UsuariosPage(
-                              usuario: usuario,
-                              rol: rol,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                    ModuloCard(
-                      icon: Icons.inventory_2,
-                      titulo: 'Mantenimiento de recursos',
-                      descripcion:
-                          'Administración de laboratorios y recursos académicos.',
-                      habilitado: false,
-                      onTap: () {
-                        mostrarModuloEnDesarrollo(
-                          context,
-                          'El mantenimiento de recursos',
-                        );
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 32),
-                const Text(
-                  'Gestión de Reservas',
-                  style: TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount:
-                      MediaQuery.of(context).size.width > 800 ? 3 : 1,
-                  crossAxisSpacing: 16,
-                  mainAxisSpacing: 16,
-                  childAspectRatio: 1.7,
-                  children: [
-                    ModuloCard(
-                      icon: Icons.event_available,
-                      titulo: 'Solicitud de reservas',
-                      descripcion:
-                          'Registro y gestión de solicitudes de reserva.',
-                      habilitado: false,
-                      onTap: () {
-                        mostrarModuloEnDesarrollo(
-                          context,
-                          'La gestión de solicitud de reservas',
-                        );
-                      },
-                    ),
-                    ModuloCard(
-                      icon: Icons.pending_actions,
-                      titulo: 'Estado de reservas',
-                      descripcion:
-                          'Gestión de reservas pendientes, aprobadas, rechazadas, canceladas y finalizadas.',
-                      habilitado: false,
-                      onTap: () {
-                        mostrarModuloEnDesarrollo(
-                          context,
-                          'La gestión de estado de reservas',
-                        );
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 32),
-                const Text(
-                  'Dashboard y Reportes',
-                  style: TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount:
-                      MediaQuery.of(context).size.width > 800 ? 3 : 1,
-                  crossAxisSpacing: 16,
-                  mainAxisSpacing: 16,
-                  childAspectRatio: 1.7,
-                  children: [
-                    ModuloCard(
-                      icon: Icons.dashboard,
-                      titulo: 'Dashboard',
-                      descripcion:
-                          'Visualización de reservas totales y sus diferentes estados.',
-                      habilitado: false,
-                      onTap: () {
-                        mostrarModuloEnDesarrollo(
-                          context,
-                          'El Dashboard',
-                        );
-                      },
-                    ),
-                    ModuloCard(
-                      icon: Icons.assessment,
-                      titulo: 'Reporte de reservas',
-                      descripcion:
-                          'Reportes por fecha, recurso y estado de reserva.',
-                      habilitado: false,
-                      onTap: () {
-                        mostrarModuloEnDesarrollo(
-                          context,
-                          'El reporte de reservas',
-                        );
-                      },
-                    ),
-                    ModuloCard(
-                      icon: Icons.history,
-                      titulo: 'Historial de cambios',
-                      descripcion:
-                          'Registro de los cambios realizados sobre las reservas.',
-                      habilitado: false,
-                      onTap: () {
-                        mostrarModuloEnDesarrollo(
-                          context,
-                          'El historial de cambios',
-                        );
-                      },
-                    ),
-                  ],
-                ),
+                for (final seccion in menuSegunRol(context))
+                  construirSeccion(context, seccion),
                 const SizedBox(height: 32),
                 Card(
                   child: Padding(
