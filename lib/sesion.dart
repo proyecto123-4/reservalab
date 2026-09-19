@@ -10,7 +10,12 @@ class SesionUsuario {
   static String? rol;
   static DateTime? expiraEn;
 
+  static bool bloqueada = false;
+  static int inactividadMinutos = 5;
+  static DateTime ultimaActividad = DateTime.now();
+
   static void Function(String mensaje)? alInvalidarse;
+  static void Function()? alBloquearse;
 
   static bool get activa => token != null;
 
@@ -19,11 +24,21 @@ class SesionUsuario {
     required String usuario,
     required String rol,
     DateTime? expiraEn,
+    int inactividadMinutos = 5,
   }) {
     SesionUsuario.token = token;
     SesionUsuario.usuario = usuario;
     SesionUsuario.rol = rol;
     SesionUsuario.expiraEn = expiraEn;
+    SesionUsuario.inactividadMinutos = inactividadMinutos;
+    bloqueada = false;
+    ultimaActividad = DateTime.now();
+  }
+
+  static void registrarActividad() {
+    if (activa && !bloqueada) {
+      ultimaActividad = DateTime.now();
+    }
   }
 
   static void limpiar() {
@@ -31,6 +46,7 @@ class SesionUsuario {
     usuario = null;
     rol = null;
     expiraEn = null;
+    bloqueada = false;
   }
 
   static void invalidar(String mensaje) {
@@ -71,6 +87,10 @@ class ApiAutenticada {
     Future<http.Response> peticion,
   ) async {
     final respuesta = await peticion;
+
+    if (respuesta.statusCode == 423) {
+      SesionUsuario.alBloquearse?.call();
+    }
 
     if (respuesta.statusCode == 401) {
       SesionUsuario.invalidar(

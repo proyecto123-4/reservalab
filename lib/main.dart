@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import 'config.dart';
@@ -19,6 +21,10 @@ void main() {
     );
   };
 
+  SesionUsuario.alBloquearse = () {
+    bloquearSesion(notificarServidor: false);
+  };
+
   runApp(const ReservaLabApp());
 }
 
@@ -35,7 +41,75 @@ class ReservaLabApp extends StatelessWidget {
         primarySwatch: Colors.blue,
         useMaterial3: true,
       ),
+      builder: (context, child) {
+        return GuardaInactividad(
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: const LoginPage(),
+    );
+  }
+}
+
+class GuardaInactividad extends StatefulWidget {
+  final Widget child;
+
+  const GuardaInactividad({
+    super.key,
+    required this.child,
+  });
+
+  @override
+  State<GuardaInactividad> createState() => _GuardaInactividadState();
+}
+
+class _GuardaInactividadState extends State<GuardaInactividad> {
+  Timer? _reloj;
+
+  @override
+  void initState() {
+    super.initState();
+
+    HardwareKeyboard.instance.addHandler(_alPulsarTecla);
+
+    _reloj = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _revisarInactividad(),
+    );
+  }
+
+  bool _alPulsarTecla(KeyEvent evento) {
+    SesionUsuario.registrarActividad();
+
+    return false;
+  }
+
+  void _revisarInactividad() {
+    if (!SesionUsuario.activa || SesionUsuario.bloqueada) return;
+
+    final inactivo = DateTime.now().difference(SesionUsuario.ultimaActividad);
+
+    if (inactivo >= Duration(minutes: SesionUsuario.inactividadMinutos)) {
+      bloquearSesion();
+    }
+  }
+
+  @override
+  void dispose() {
+    _reloj?.cancel();
+    HardwareKeyboard.instance.removeHandler(_alPulsarTecla);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => SesionUsuario.registrarActividad(),
+      onPointerMove: (_) => SesionUsuario.registrarActividad(),
+      onPointerHover: (_) => SesionUsuario.registrarActividad(),
+      onPointerSignal: (_) => SesionUsuario.registrarActividad(),
+      child: widget.child,
     );
   }
 }
@@ -48,6 +122,30 @@ void mostrarMensaje(BuildContext context, String mensaje) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(mensaje)),
   );
+}
+
+Future<void> bloquearSesion({bool notificarServidor = true}) async {
+  if (!SesionUsuario.activa || SesionUsuario.bloqueada) return;
+
+  final navegador = navegadorKey.currentState;
+
+  if (navegador == null) return;
+
+  SesionUsuario.bloqueada = true;
+
+  navegador.push(
+    MaterialPageRoute(
+      builder: (context) => const PantallaBloqueoPage(),
+    ),
+  );
+
+  if (!notificarServidor) return;
+
+  try {
+    await ApiAutenticada.post('/sesion/bloquear', {});
+  } catch (_) {
+    // La pantalla ya quedó bloqueada aunque el servidor no responda.
+  }
 }
 
 Future<void> cerrarSesion(BuildContext context) async {
@@ -386,6 +484,8 @@ class _LoginPageState extends State<LoginPage> {
           usuario: datos['usuario'],
           rol: datos['rol'],
           expiraEn: DateTime.tryParse(datos['expira_en']?.toString() ?? ''),
+          inactividadMinutos:
+              (datos['inactividad_minutos'] as num?)?.toInt() ?? 5,
         );
 
         Navigator.pushReplacement(
@@ -1065,11 +1165,14 @@ class PanelPrincipalPage extends StatelessWidget {
     final seguridad = SeccionMenu(
       'Seguridad',
       [
-        const OpcionMenu(
+        OpcionMenu(
           icon: Icons.lock_clock,
           titulo: 'Bloquear sesión',
           descripcion:
               'Bloquea la pantalla y pide la contraseña para continuar.',
+          accion: () {
+            bloquearSesion();
+          },
         ),
         OpcionMenu(
           icon: Icons.logout,
@@ -1363,6 +1466,180 @@ class PanelPrincipalPage extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class PantallaBloqueoPage extends StatefulWidget {
+  const PantallaBloqueoPage({super.key});
+
+  @override
+  State<PantallaBloqueoPage> createState() => _PantallaBloqueoPageState();
+}
+
+class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
+  final passwordController = TextEditingController();
+
+  bool cargando = false;
+  bool ocultar = true;
+  String? error;
+
+  Future<void> desbloquear() async {
+    if (passwordController.text.isEmpty) {
+      setState(() {
+        error = 'Introduce tu contraseña.';
+      });
+      return;
+    }
+
+    setState(() {
+      cargando = true;
+      error = null;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.post(
+        '/sesion/desbloquear',
+        {'password': passwordController.text},
+      );
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        SesionUsuario.bloqueada = false;
+        SesionUsuario.registrarActividad();
+
+        Navigator.of(context).pop();
+        return;
+      }
+
+      setState(() {
+        cargando = false;
+        error = mensajeDe(
+          decodificar(respuesta.body),
+          'No se pudo desbloquear la sesión',
+        );
+        passwordController.clear();
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+        error = 'No se pudo conectar con el servidor';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    passwordController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: Scaffold(
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: SizedBox(
+              width: 400,
+              child: Card(
+                elevation: 4,
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.lock_outline,
+                        size: 56,
+                      ),
+                      const SizedBox(height: 16),
+                      const Text(
+                        'Sesión bloqueada',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Usuario: ${SesionUsuario.usuario ?? ''}',
+                        style: const TextStyle(fontSize: 15),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Ingresa tu contraseña para continuar.',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: passwordController,
+                        obscureText: ocultar,
+                        autofocus: true,
+                        enabled: !cargando,
+                        onSubmitted: (_) => desbloquear(),
+                        decoration: InputDecoration(
+                          labelText: 'Contraseña',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: IconButton(
+                            tooltip:
+                                ocultar ? 'Mostrar contraseña' : 'Ocultar contraseña',
+                            icon: Icon(
+                              ocultar
+                                  ? Icons.visibility
+                                  : Icons.visibility_off,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                ocultar = !ocultar;
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                      if (error != null) ...[
+                        const SizedBox(height: 12),
+                        MensajeError(texto: error!),
+                      ],
+                      const SizedBox(height: 20),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: ElevatedButton(
+                          onPressed: cargando ? null : desbloquear,
+                          child: cargando
+                              ? const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('Desbloquear'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: cargando
+                            ? null
+                            : () {
+                                cerrarSesion(context);
+                              },
+                        child: const Text('Cerrar sesión'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
         ),

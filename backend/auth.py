@@ -51,7 +51,7 @@ def crear_sesion(db: Session, usuario: Usuario):
     return token, sesion
 
 
-def sesion_actual(
+def sesion_valida(
     credenciales: HTTPAuthorizationCredentials | None = Depends(
         esquema_bearer
     ),
@@ -90,6 +90,18 @@ def sesion_actual(
             status_code=401,
             detail="El usuario se encuentra inactivo",
             headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    return sesion
+
+
+def sesion_actual(
+    sesion: Sesion = Depends(sesion_valida)
+) -> Sesion:
+    if sesion.bloqueada:
+        raise HTTPException(
+            status_code=423,
+            detail="La sesión está bloqueada. Ingresa tu contraseña para continuar."
         )
 
     return sesion

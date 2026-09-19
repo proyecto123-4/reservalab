@@ -1,4 +1,12 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    DateTime,
+    Boolean,
+    ForeignKey,
+    text
+)
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -20,5 +28,12 @@ class Sesion(Base):
     creada_en = Column(DateTime, nullable=False)
 
     expira_en = Column(DateTime, nullable=False)
+
+    bloqueada = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false")
+    )
 
     usuario = relationship("Usuario")

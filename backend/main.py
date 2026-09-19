@@ -16,6 +16,7 @@ from models.persona import Persona, TipoPersona
 from security import verify_password, hash_password
 from auth import (
     get_db,
+    sesion_valida,
     sesion_actual,
     solo_admin,
     crear_sesion,
@@ -41,6 +42,7 @@ SIMULAR_FALLO_REGISTRO = (
 
 MAX_INTENTOS_LOGIN = int(os.getenv("MAX_INTENTOS_LOGIN", 3))
 MINUTOS_BLOQUEO = int(os.getenv("MINUTOS_BLOQUEO", 15))
+INACTIVIDAD_MINUTOS = int(os.getenv("INACTIVIDAD_MINUTOS", 5))
 
 if SIMULAR_FALLO_REGISTRO:
     print("MODO DEMOSTRACION: se simulara un fallo al registrar usuarios")
@@ -158,6 +160,10 @@ class CambiarEstadoRequest(BaseModel):
 
 class RecuperarPasswordRequest(BaseModel):
     email: EmailStr
+
+
+class DesbloquearRequest(BaseModel):
+    password: str
 
 
 class RestablecerPasswordRequest(BaseModel):
@@ -446,21 +452,13 @@ def minutos_restantes(hasta: datetime) -> int:
     return max(1, math.ceil(segundos / 60))
 
 
-@app.post("/login")
-def login(
-    datos: LoginRequest,
-    db: Session = Depends(get_db)
+def comprobar_password(
+    db: Session,
+    usuario: Usuario,
+    password: str,
+    estado_error: int,
+    mensaje_error: str
 ):
-    usuario = db.query(Usuario).filter(
-        Usuario.usuario == datos.usuario
-    ).first()
-
-    if not usuario:
-        raise HTTPException(
-            status_code=401,
-            detail="Usuario o contraseña incorrectos"
-        )
-
     if usuario.bloqueado_hasta is not None:
         if usuario.bloqueado_hasta > ahora_utc():
             minutos = minutos_restantes(usuario.bloqueado_hasta)
@@ -479,45 +477,65 @@ def login(
         usuario.intentos_fallidos = 0
         usuario.bloqueado_hasta = None
 
-    if not verify_password(
-        datos.password,
-        usuario.password
-    ):
-        usuario.intentos_fallidos += 1
-        intentos = usuario.intentos_fallidos
+    if verify_password(password, usuario.password):
+        return
 
-        print(
-            f"[BLOQUEO] intento fallido {intentos}/{MAX_INTENTOS_LOGIN} "
-            f"de {usuario.usuario}"
+    usuario.intentos_fallidos += 1
+    intentos = usuario.intentos_fallidos
+
+    print(
+        f"[BLOQUEO] intento fallido {intentos}/{MAX_INTENTOS_LOGIN} "
+        f"de {usuario.usuario}"
+    )
+
+    if intentos >= MAX_INTENTOS_LOGIN:
+        usuario.bloqueado_hasta = (
+            ahora_utc() + timedelta(minutes=MINUTOS_BLOQUEO)
         )
-
-        if intentos >= MAX_INTENTOS_LOGIN:
-            usuario.bloqueado_hasta = (
-                ahora_utc() + timedelta(minutes=MINUTOS_BLOQUEO)
-            )
-            db.commit()
-
-            print(f"[BLOQUEO] {usuario.usuario} bloqueado {MINUTOS_BLOQUEO} min")
-
-            raise HTTPException(
-                status_code=423,
-                detail=(
-                    f"Superaste el máximo de {MAX_INTENTOS_LOGIN} intentos. "
-                    f"Tu cuenta quedó bloqueada por {MINUTOS_BLOQUEO} minutos."
-                )
-            )
-
         db.commit()
 
-        restantes = MAX_INTENTOS_LOGIN - intentos
+        print(f"[BLOQUEO] {usuario.usuario} bloqueado {MINUTOS_BLOQUEO} min")
 
         raise HTTPException(
-            status_code=401,
+            status_code=423,
             detail=(
-                "Usuario o contraseña incorrectos. "
-                f"Te quedan {restantes} intento(s)."
+                f"Superaste el máximo de {MAX_INTENTOS_LOGIN} intentos. "
+                f"Tu cuenta quedó bloqueada por {MINUTOS_BLOQUEO} minutos."
             )
         )
+
+    db.commit()
+
+    restantes = MAX_INTENTOS_LOGIN - intentos
+
+    raise HTTPException(
+        status_code=estado_error,
+        detail=f"{mensaje_error}. Te quedan {restantes} intento(s)."
+    )
+
+
+@app.post("/login")
+def login(
+    datos: LoginRequest,
+    db: Session = Depends(get_db)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.usuario == datos.usuario
+    ).first()
+
+    if not usuario:
+        raise HTTPException(
+            status_code=401,
+            detail="Usuario o contraseña incorrectos"
+        )
+
+    comprobar_password(
+        db,
+        usuario,
+        datos.password,
+        401,
+        "Usuario o contraseña incorrectos"
+    )
 
     if usuario.estado != EstadoUsuario.ACTIVO:
         raise HTTPException(
@@ -550,7 +568,8 @@ def login(
             "curso": persona.curso
         },
         "token": token,
-        "expira_en": sesion.expira_en.isoformat() + "Z"
+        "expira_en": sesion.expira_en.isoformat() + "Z",
+        "inactividad_minutos": INACTIVIDAD_MINUTOS
     }
 
     db.commit()
@@ -560,7 +579,7 @@ def login(
 
 @app.post("/logout")
 def logout(
-    sesion: Sesion = Depends(sesion_actual),
+    sesion: Sesion = Depends(sesion_valida),
     db: Session = Depends(get_db)
 ):
     db.delete(sesion)
@@ -568,6 +587,54 @@ def logout(
 
     return {
         "mensaje": "Sesión cerrada correctamente"
+    }
+
+
+@app.post("/sesion/bloquear")
+def bloquear_sesion(
+    sesion: Sesion = Depends(sesion_valida),
+    db: Session = Depends(get_db)
+):
+    sesion.bloqueada = True
+    db.commit()
+
+    print(f"[SESION] bloqueada: {sesion.usuario.usuario}")
+
+    return {
+        "mensaje": "Sesión bloqueada"
+    }
+
+
+@app.post("/sesion/desbloquear")
+def desbloquear_sesion(
+    datos: DesbloquearRequest,
+    sesion: Sesion = Depends(sesion_valida),
+    db: Session = Depends(get_db)
+):
+    if not sesion.bloqueada:
+        return {
+            "mensaje": "La sesión no estaba bloqueada"
+        }
+
+    usuario = sesion.usuario
+
+    comprobar_password(
+        db,
+        usuario,
+        datos.password,
+        400,
+        "Contraseña incorrecta"
+    )
+
+    usuario.intentos_fallidos = 0
+    usuario.bloqueado_hasta = None
+    sesion.bloqueada = False
+    db.commit()
+
+    print(f"[SESION] desbloqueada: {usuario.usuario}")
+
+    return {
+        "mensaje": "Sesión desbloqueada correctamente"
     }
 
 
