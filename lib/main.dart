@@ -4,9 +4,21 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'config.dart';
+import 'sesion.dart';
 import 'validadores.dart';
 
+final GlobalKey<NavigatorState> navegadorKey = GlobalKey<NavigatorState>();
+
 void main() {
+  SesionUsuario.alInvalidarse = (mensaje) {
+    navegadorKey.currentState?.pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (context) => LoginPage(mensajeInicial: mensaje),
+      ),
+      (route) => false,
+    );
+  };
+
   runApp(const ReservaLabApp());
 }
 
@@ -16,6 +28,7 @@ class ReservaLabApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: navegadorKey,
       debugShowCheckedModeBanner: false,
       title: 'ReservaLab',
       theme: ThemeData(
@@ -34,6 +47,20 @@ const Map<String, String> _cabeceraJson = {
 void mostrarMensaje(BuildContext context, String mensaje) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(mensaje)),
+  );
+}
+
+Future<void> cerrarSesion(BuildContext context) async {
+  await SesionUsuario.cerrar();
+
+  if (!context.mounted) return;
+
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(
+      builder: (context) => const LoginPage(),
+    ),
+    (route) => false,
   );
 }
 
@@ -266,7 +293,9 @@ class MensajeError extends StatelessWidget {
 }
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  final String? mensajeInicial;
+
+  const LoginPage({super.key, this.mensajeInicial});
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -288,6 +317,8 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
+
+    errorGeneral = widget.mensajeInicial;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       usuarioFocusNode.requestFocus();
@@ -347,7 +378,16 @@ class _LoginPageState extends State<LoginPage> {
 
       final datos = decodificar(respuesta.body);
 
-      if (respuesta.statusCode == 200 && datos is Map) {
+      if (respuesta.statusCode == 200 &&
+          datos is Map &&
+          datos['token'] is String) {
+        SesionUsuario.iniciar(
+          token: datos['token'],
+          usuario: datos['usuario'],
+          rol: datos['rol'],
+          expiraEn: DateTime.tryParse(datos['expira_en']?.toString() ?? ''),
+        );
+
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
@@ -987,18 +1027,10 @@ class PanelPrincipalPage extends StatelessWidget {
     );
   }
 
-  void cerrarSesion(BuildContext context) {
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(
-        builder: (context) => const LoginPage(),
-      ),
-      (route) => false,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
     final esAdministrador = rol == 'ADMINISTRADOR';
 
     return Scaffold(
@@ -1399,11 +1431,9 @@ class _UsuariosPageState extends State<UsuariosPage> {
     });
 
     try {
-      final respuesta = await http.get(
-        apiUri('/usuarios'),
-      );
+      final respuesta = await ApiAutenticada.get('/usuarios');
 
-      if (!mounted) return;
+      if (!mounted || !SesionUsuario.activa) return;
 
       if (respuesta.statusCode == 200) {
         setState(() {
@@ -1415,7 +1445,13 @@ class _UsuariosPageState extends State<UsuariosPage> {
           cargando = false;
         });
 
-        mostrarMensaje(context, 'No se pudieron cargar los usuarios');
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudieron cargar los usuarios',
+          ),
+        );
       }
     } catch (e) {
       if (!mounted) return;
@@ -1435,15 +1471,12 @@ class _UsuariosPageState extends State<UsuariosPage> {
     final nuevoEstado = estadoActual == 'ACTIVO' ? 'INACTIVO' : 'ACTIVO';
 
     try {
-      final respuesta = await http.patch(
-        apiUri('/usuarios/$usuarioId/estado'),
-        headers: _cabeceraJson,
-        body: jsonEncode({
-          'estado': nuevoEstado,
-        }),
+      final respuesta = await ApiAutenticada.patch(
+        '/usuarios/$usuarioId/estado',
+        {'estado': nuevoEstado},
       );
 
-      if (!mounted) return;
+      if (!mounted || !SesionUsuario.activa) return;
 
       if (respuesta.statusCode == 200) {
         mostrarMensaje(context, 'Usuario cambiado a $nuevoEstado');
@@ -1467,6 +1500,8 @@ class _UsuariosPageState extends State<UsuariosPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -1489,13 +1524,7 @@ class _UsuariosPageState extends State<UsuariosPage> {
               Icons.logout,
             ),
             onPressed: () {
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => const LoginPage(),
-                ),
-                (route) => false,
-              );
+              cerrarSesion(context);
             },
           ),
         ],
@@ -1722,17 +1751,15 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
     });
 
     try {
-      final respuesta = await http.post(
-        apiUri('/registro'),
-        headers: _cabeceraJson,
-        body: jsonEncode(datos),
-      );
+      final respuesta = await ApiAutenticada.post('/registro', datos);
 
       if (!mounted) return;
 
       setState(() {
         cargando = false;
       });
+
+      if (!SesionUsuario.activa) return;
 
       final resultado = decodificar(respuesta.body);
 
@@ -2129,10 +2156,9 @@ class _ModificarUsuarioPageState extends State<ModificarUsuarioPage> {
     });
 
     try {
-      final respuesta = await http.put(
-        apiUri('/usuarios/${widget.usuario['id']}'),
-        headers: _cabeceraJson,
-        body: jsonEncode(datos),
+      final respuesta = await ApiAutenticada.put(
+        '/usuarios/${widget.usuario['id']}',
+        datos,
       );
 
       if (!mounted) return;
@@ -2140,6 +2166,8 @@ class _ModificarUsuarioPageState extends State<ModificarUsuarioPage> {
       setState(() {
         cargando = false;
       });
+
+      if (!SesionUsuario.activa) return;
 
       final resultado = decodificar(respuesta.body);
 

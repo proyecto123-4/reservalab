@@ -1,0 +1,108 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'config.dart';
+
+class SesionUsuario {
+  static String? token;
+  static String? usuario;
+  static String? rol;
+  static DateTime? expiraEn;
+
+  static void Function(String mensaje)? alInvalidarse;
+
+  static bool get activa => token != null;
+
+  static void iniciar({
+    required String token,
+    required String usuario,
+    required String rol,
+    DateTime? expiraEn,
+  }) {
+    SesionUsuario.token = token;
+    SesionUsuario.usuario = usuario;
+    SesionUsuario.rol = rol;
+    SesionUsuario.expiraEn = expiraEn;
+  }
+
+  static void limpiar() {
+    token = null;
+    usuario = null;
+    rol = null;
+    expiraEn = null;
+  }
+
+  static void invalidar(String mensaje) {
+    if (!activa) return;
+
+    limpiar();
+    alInvalidarse?.call(mensaje);
+  }
+
+  static Future<void> cerrar() async {
+    final tokenActual = token;
+
+    limpiar();
+
+    if (tokenActual == null) return;
+
+    try {
+      await http.post(
+        apiUri('/logout'),
+        headers: {'Authorization': 'Bearer $tokenActual'},
+      ).timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // La sesión local ya fue eliminada aunque el servidor no responda.
+    }
+  }
+}
+
+class ApiAutenticada {
+  static Map<String, String> _cabeceras() {
+    return {
+      'Content-Type': 'application/json',
+      if (SesionUsuario.token != null)
+        'Authorization': 'Bearer ${SesionUsuario.token}',
+    };
+  }
+
+  static Future<http.Response> _controlar(
+    Future<http.Response> peticion,
+  ) async {
+    final respuesta = await peticion;
+
+    if (respuesta.statusCode == 401) {
+      SesionUsuario.invalidar(
+        mensajeDe(
+          decodificar(respuesta.body),
+          'La sesión ha expirado. Inicia sesión nuevamente.',
+        ),
+      );
+    }
+
+    return respuesta;
+  }
+
+  static Future<http.Response> get(String ruta) {
+    return _controlar(http.get(apiUri(ruta), headers: _cabeceras()));
+  }
+
+  static Future<http.Response> post(String ruta, Object cuerpo) {
+    return _controlar(
+      http.post(apiUri(ruta), headers: _cabeceras(), body: jsonEncode(cuerpo)),
+    );
+  }
+
+  static Future<http.Response> put(String ruta, Object cuerpo) {
+    return _controlar(
+      http.put(apiUri(ruta), headers: _cabeceras(), body: jsonEncode(cuerpo)),
+    );
+  }
+
+  static Future<http.Response> patch(String ruta, Object cuerpo) {
+    return _controlar(
+      http.patch(apiUri(ruta), headers: _cabeceras(), body: jsonEncode(cuerpo)),
+    );
+  }
+}

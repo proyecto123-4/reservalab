@@ -8,10 +8,18 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 import secrets
 from datetime import datetime, timedelta
 
-from database import engine, Base, SessionLocal
+from database import engine, Base
 from models.usuario import Usuario, EstadoUsuario, RolUsuario
+from models.sesion import Sesion
 from models.persona import Persona, TipoPersona
 from security import verify_password, hash_password
+from auth import (
+    get_db,
+    sesion_actual,
+    solo_admin,
+    crear_sesion,
+    ahora_utc,
+)
 from validaciones import (
     ErrorCampo,
     texto_obligatorio,
@@ -163,14 +171,6 @@ class RestablecerPasswordRequest(BaseModel):
         return validar_password(valor)
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 RESTRICCIONES_UNICAS = {
     "usuarios_usuario_key": ("usuario", "El nombre de usuario ya existe"),
     "usuarios_email_key": ("email", "El correo electrónico ya está registrado"),
@@ -209,10 +209,11 @@ def inicio():
 @app.post("/registro")
 def registro(
     datos: RegistroRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
 ):
-    # Transaccion: Persona + Usuario se guardan juntos o no se guarda nada
-    db.begin()
+    # Transaccion: Persona + Usuario se guardan juntos o no se guarda nada.
+    # La transaccion se abre sola con la primera consulta de la peticion.
     print("[TRANSACCION] BEGIN registro:", datos.usuario)
 
     try:
@@ -303,7 +304,8 @@ def registro(
 
 @app.get("/usuarios")
 def listar_usuarios(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
 ):
     usuarios = db.query(Usuario).all()
 
@@ -331,7 +333,8 @@ def listar_usuarios(
 def modificar_usuario(
     usuario_id: int,
     datos: ModificarUsuarioRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
 ):
     usuario = db.query(Usuario).filter(
         Usuario.id == usuario_id
@@ -397,7 +400,8 @@ def modificar_usuario(
 def cambiar_estado_usuario(
     usuario_id: int,
     datos: CambiarEstadoRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
 ):
     usuario = db.query(Usuario).filter(
         Usuario.id == usuario_id
@@ -409,7 +413,18 @@ def cambiar_estado_usuario(
             detail="Usuario no encontrado"
         )
 
+    if usuario.id == admin.id and datos.estado != EstadoUsuario.ACTIVO:
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes inactivar tu propia cuenta"
+        )
+
     usuario.estado = datos.estado
+
+    if datos.estado == EstadoUsuario.INACTIVO:
+        db.query(Sesion).filter(
+            Sesion.usuario_id == usuario.id
+        ).delete()
 
     db.commit()
     db.refresh(usuario)
@@ -453,7 +468,14 @@ def login(
 
     persona = usuario.persona
 
-    return {
+    db.query(Sesion).filter(
+        Sesion.usuario_id == usuario.id,
+        Sesion.expira_en < ahora_utc()
+    ).delete()
+
+    token, sesion = crear_sesion(db, usuario)
+
+    respuesta = {
         "mensaje": "Login exitoso",
         "usuario": usuario.usuario,
         "rol": usuario.rol.value,
@@ -464,7 +486,40 @@ def login(
             "tipo_persona": persona.tipo_persona.value,
             "carrera": persona.carrera,
             "curso": persona.curso
-        }
+        },
+        "token": token,
+        "expira_en": sesion.expira_en.isoformat() + "Z"
+    }
+
+    db.commit()
+
+    return respuesta
+
+
+@app.post("/logout")
+def logout(
+    sesion: Sesion = Depends(sesion_actual),
+    db: Session = Depends(get_db)
+):
+    db.delete(sesion)
+    db.commit()
+
+    return {
+        "mensaje": "Sesión cerrada correctamente"
+    }
+
+
+@app.get("/sesion")
+def consultar_sesion(
+    sesion: Sesion = Depends(sesion_actual)
+):
+    usuario = sesion.usuario
+
+    return {
+        "usuario": usuario.usuario,
+        "rol": usuario.rol.value,
+        "estado": usuario.estado.value,
+        "expira_en": sesion.expira_en.isoformat() + "Z"
     }
 
 
@@ -542,6 +597,10 @@ def restablecer_password(
     usuario.password = hash_password(datos.nueva_password)
     usuario.reset_token = None
     usuario.reset_token_expira = None
+
+    db.query(Sesion).filter(
+        Sesion.usuario_id == usuario.id
+    ).delete()
 
     db.commit()
 
