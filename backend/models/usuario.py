@@ -29,6 +29,15 @@ class Usuario(Base):
 
     reset_token_expira = Column(DateTime, nullable=True)
 
+    intentos_fallidos = Column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0"
+    )
+
+    bloqueado_hasta = Column(DateTime, nullable=True)
+
     persona_id = Column(
         Integer,
         ForeignKey("personas.id"),

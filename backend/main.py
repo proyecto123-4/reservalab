@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field, field_validator
+import math
 import secrets
 from datetime import datetime, timedelta
 
@@ -37,6 +38,9 @@ load_dotenv()
 SIMULAR_FALLO_REGISTRO = (
     os.getenv("SIMULAR_FALLO_REGISTRO", "false").lower() == "true"
 )
+
+MAX_INTENTOS_LOGIN = int(os.getenv("MAX_INTENTOS_LOGIN", 3))
+MINUTOS_BLOQUEO = int(os.getenv("MINUTOS_BLOQUEO", 15))
 
 if SIMULAR_FALLO_REGISTRO:
     print("MODO DEMOSTRACION: se simulara un fallo al registrar usuarios")
@@ -436,6 +440,12 @@ def cambiar_estado_usuario(
     }
 
 
+def minutos_restantes(hasta: datetime) -> int:
+    segundos = (hasta - ahora_utc()).total_seconds()
+
+    return max(1, math.ceil(segundos / 60))
+
+
 @app.post("/login")
 def login(
     datos: LoginRequest,
@@ -451,13 +461,62 @@ def login(
             detail="Usuario o contraseña incorrectos"
         )
 
+    if usuario.bloqueado_hasta is not None:
+        if usuario.bloqueado_hasta > ahora_utc():
+            minutos = minutos_restantes(usuario.bloqueado_hasta)
+
+            print(f"[BLOQUEO] {usuario.usuario} bloqueado, faltan {minutos} min")
+
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    "Cuenta bloqueada temporalmente por demasiados "
+                    "intentos fallidos. "
+                    f"Intenta nuevamente en {minutos} minuto(s)."
+                )
+            )
+
+        usuario.intentos_fallidos = 0
+        usuario.bloqueado_hasta = None
+
     if not verify_password(
         datos.password,
         usuario.password
     ):
+        usuario.intentos_fallidos += 1
+        intentos = usuario.intentos_fallidos
+
+        print(
+            f"[BLOQUEO] intento fallido {intentos}/{MAX_INTENTOS_LOGIN} "
+            f"de {usuario.usuario}"
+        )
+
+        if intentos >= MAX_INTENTOS_LOGIN:
+            usuario.bloqueado_hasta = (
+                ahora_utc() + timedelta(minutes=MINUTOS_BLOQUEO)
+            )
+            db.commit()
+
+            print(f"[BLOQUEO] {usuario.usuario} bloqueado {MINUTOS_BLOQUEO} min")
+
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    f"Superaste el máximo de {MAX_INTENTOS_LOGIN} intentos. "
+                    f"Tu cuenta quedó bloqueada por {MINUTOS_BLOQUEO} minutos."
+                )
+            )
+
+        db.commit()
+
+        restantes = MAX_INTENTOS_LOGIN - intentos
+
         raise HTTPException(
             status_code=401,
-            detail="Usuario o contraseña incorrectos"
+            detail=(
+                "Usuario o contraseña incorrectos. "
+                f"Te quedan {restantes} intento(s)."
+            )
         )
 
     if usuario.estado != EstadoUsuario.ACTIVO:
@@ -465,6 +524,9 @@ def login(
             status_code=403,
             detail="El usuario se encuentra inactivo"
         )
+
+    usuario.intentos_fallidos = 0
+    usuario.bloqueado_hasta = None
 
     persona = usuario.persona
 
