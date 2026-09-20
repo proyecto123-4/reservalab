@@ -38,7 +38,8 @@ class ReservaLabApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'ReservaLab',
       theme: ThemeData(
-        primarySwatch: Colors.blue,
+        colorSchemeSeed: const Color(0xFF6750A4),
+        scaffoldBackgroundColor: const Color(0xFFFEF7FF),
         useMaterial3: true,
       ),
       builder: (context, child) {
@@ -1122,9 +1123,18 @@ class OpcionMenu {
 
 class SeccionMenu {
   final String titulo;
+  final IconData icon;
   final List<OpcionMenu> opciones;
 
-  const SeccionMenu(this.titulo, this.opciones);
+  const SeccionMenu(this.titulo, this.icon, this.opciones);
+}
+
+class MetricaDashboard {
+  final IconData icon;
+  final String titulo;
+  final String detalle;
+
+  const MetricaDashboard(this.icon, this.titulo, this.detalle);
 }
 
 class PanelPrincipalPage extends StatelessWidget {
@@ -1137,6 +1147,8 @@ class PanelPrincipalPage extends StatelessWidget {
     required this.rol,
   });
 
+  bool get esAdministrador => rol == 'ADMINISTRADOR';
+
   String get nombreRol {
     switch (rol) {
       case 'ADMINISTRADOR':
@@ -1148,70 +1160,33 @@ class PanelPrincipalPage extends StatelessWidget {
     }
   }
 
-  void mostrarModuloEnDesarrollo(
-    BuildContext context,
-    String modulo,
-  ) {
+  String get inicial {
+    if (usuario.isEmpty) return '?';
+
+    return usuario.substring(0, 1).toUpperCase();
+  }
+
+  void abrirOpcion(BuildContext context, OpcionMenu opcion) {
+    if (opcion.accion != null) {
+      opcion.accion!();
+      return;
+    }
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '$modulo se encuentra en desarrollo',
+          '${opcion.titulo} se encuentra en desarrollo',
         ),
       ),
     );
   }
 
   List<SeccionMenu> menuSegunRol(BuildContext context) {
-    final seguridad = SeccionMenu(
-      'Seguridad',
-      [
-        OpcionMenu(
-          icon: Icons.lock_clock,
-          titulo: 'Bloquear sesión',
-          descripcion:
-              'Bloquea la pantalla y pide la contraseña para continuar.',
-          accion: () {
-            bloquearSesion();
-          },
-        ),
-        OpcionMenu(
-          icon: Icons.logout,
-          titulo: 'Cerrar sesión',
-          descripcion:
-              'Finaliza la sesión actual y vuelve al inicio de sesión.',
-          accion: () {
-            cerrarSesion(context);
-          },
-        ),
-      ],
-    );
-
     if (rol == 'ADMINISTRADOR') {
       return [
-        const SeccionMenu(
-          'Dashboard y Reportes',
-          [
-            OpcionMenu(
-              icon: Icons.dashboard,
-              titulo: 'Dashboard',
-              descripcion:
-                  'Total de reservas y reservas pendientes, aprobadas, canceladas y finalizadas.',
-            ),
-            OpcionMenu(
-              icon: Icons.assessment,
-              titulo: 'Reporte de reservas',
-              descripcion: 'Reportes por fecha, recurso y estado de reserva.',
-            ),
-            OpcionMenu(
-              icon: Icons.history,
-              titulo: 'Historial de cambios',
-              descripcion:
-                  'Registro de los cambios realizados sobre las reservas.',
-            ),
-          ],
-        ),
         SeccionMenu(
           'Administración',
+          Icons.settings,
           [
             OpcionMenu(
               icon: Icons.people,
@@ -1238,39 +1213,47 @@ class PanelPrincipalPage extends StatelessWidget {
           ],
         ),
         const SeccionMenu(
-          'Gestión de Reservas',
+          'Reservas',
+          Icons.calendar_month,
           [
             OpcionMenu(
               icon: Icons.event_available,
-              titulo: 'Gestión de solicitudes',
+              titulo: 'Gestión de solicitud de reservas',
               descripcion: 'Revisión y respuesta a las solicitudes de reserva.',
             ),
             OpcionMenu(
               icon: Icons.pending_actions,
-              titulo: 'Gestión de estados',
+              titulo: 'Gestión de estado de reservas',
               descripcion:
                   'Reservas pendientes, aprobadas, rechazadas, canceladas y finalizadas.',
             ),
           ],
         ),
-        seguridad,
+        const SeccionMenu(
+          'Reportes',
+          Icons.bar_chart,
+          [
+            OpcionMenu(
+              icon: Icons.assessment,
+              titulo: 'Reporte de reservas',
+              descripcion: 'Reportes por fecha, recurso y estado de reserva.',
+            ),
+            OpcionMenu(
+              icon: Icons.history,
+              titulo: 'Historial de cambios',
+              descripcion:
+                  'Registro de los cambios realizados sobre las reservas.',
+            ),
+          ],
+        ),
       ];
     }
 
     if (rol == 'SOLICITANTE') {
-      return [
-        const SeccionMenu(
-          'Dashboard',
-          [
-            OpcionMenu(
-              icon: Icons.dashboard,
-              titulo: 'Dashboard',
-              descripcion: 'Información relacionada con tus reservas.',
-            ),
-          ],
-        ),
-        const SeccionMenu(
-          'Gestión de Reservas',
+      return const [
+        SeccionMenu(
+          'Reservas',
+          Icons.calendar_month,
           [
             OpcionMenu(
               icon: Icons.add_circle_outline,
@@ -1289,52 +1272,496 @@ class PanelPrincipalPage extends StatelessWidget {
             ),
           ],
         ),
-        seguridad,
       ];
     }
 
-    return [seguridad];
+    return const [];
   }
 
-  Widget construirSeccion(BuildContext context, SeccionMenu seccion) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 24),
-        Text(
-          seccion.titulo,
-          style: const TextStyle(
-            fontSize: 21,
-            fontWeight: FontWeight.bold,
+  List<MetricaDashboard> metricas() {
+    if (esAdministrador) {
+      return const [
+        MetricaDashboard(
+          Icons.event_note,
+          'Total de reservas',
+          'Historial acumulado',
+        ),
+        MetricaDashboard(
+          Icons.hourglass_top,
+          'Reservas pendientes',
+          'Requieren revisión',
+        ),
+        MetricaDashboard(
+          Icons.check_circle_outline,
+          'Reservas aprobadas',
+          'Listas para uso',
+        ),
+        MetricaDashboard(
+          Icons.cancel_outlined,
+          'Reservas canceladas',
+          'Fuera de término',
+        ),
+        MetricaDashboard(
+          Icons.task_alt,
+          'Reservas finalizadas',
+          'Ciclo completado',
+        ),
+      ];
+    }
+
+    return const [
+      MetricaDashboard(
+        Icons.event_note,
+        'Mis reservas',
+        'Historial acumulado',
+      ),
+      MetricaDashboard(
+        Icons.hourglass_top,
+        'Mis reservas pendientes',
+        'Esperando respuesta',
+      ),
+      MetricaDashboard(
+        Icons.check_circle_outline,
+        'Mis reservas aprobadas',
+        'Listas para uso',
+      ),
+      MetricaDashboard(
+        Icons.cancel_outlined,
+        'Mis reservas canceladas',
+        'Fuera de término',
+      ),
+      MetricaDashboard(
+        Icons.task_alt,
+        'Mis reservas finalizadas',
+        'Ciclo completado',
+      ),
+    ];
+  }
+
+  Widget menuUsuario(BuildContext context, {bool mostrarNombre = true}) {
+    return PopupMenuButton<String>(
+      tooltip: 'Cuenta',
+      offset: const Offset(0, 48),
+      onSelected: (valor) {
+        if (valor == 'bloquear') {
+          bloquearSesion();
+        } else if (valor == 'salir') {
+          cerrarSesion(context);
+        }
+      },
+      itemBuilder: (context) => const [
+        PopupMenuItem<String>(
+          value: 'bloquear',
+          child: Row(
+            children: [
+              Icon(Icons.lock_clock),
+              SizedBox(width: 12),
+              Text('Bloquear sesión'),
+            ],
           ),
         ),
-        const SizedBox(height: 12),
-        GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: MediaQuery.of(context).size.width > 800 ? 3 : 1,
-          crossAxisSpacing: 16,
-          mainAxisSpacing: 16,
-          childAspectRatio: 1.7,
-          children: [
-            for (final opcion in seccion.opciones)
-              ModuloCard(
-                icon: opcion.icon,
-                titulo: opcion.titulo,
-                descripcion: opcion.descripcion,
-                habilitado: opcion.disponible,
-                onTap: () {
-                  if (opcion.accion != null) {
-                    opcion.accion!();
-                    return;
-                  }
-
-                  mostrarModuloEnDesarrollo(context, opcion.titulo);
-                },
-              ),
-          ],
+        PopupMenuItem<String>(
+          value: 'salir',
+          child: Row(
+            children: [
+              Icon(Icons.logout),
+              SizedBox(width: 12),
+              Text('Cerrar sesión'),
+            ],
+          ),
         ),
       ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (mostrarNombre)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      usuario,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      nombreRol,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            CircleAvatar(
+              backgroundColor:
+                  Theme.of(context).colorScheme.primaryContainer,
+              child: Text(
+                inicial,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  AppBar barraEscritorio(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+
+    return AppBar(
+      automaticallyImplyLeading: false,
+      backgroundColor: colores.surfaceContainerHigh,
+      title: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 6,
+            ),
+            decoration: BoxDecoration(
+              color: colores.primary,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              'ReservaLab',
+              style: TextStyle(
+                color: colores.onPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          const Flexible(
+            child: Text(
+              'Sistema de Reservas de Laboratorios y Recursos Académicos',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        menuUsuario(context),
+        const SizedBox(width: 16),
+      ],
+    );
+  }
+
+  AppBar barraMovil(BuildContext context) {
+    return AppBar(
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      title: const Text('ReservaLab'),
+      actions: [
+        menuUsuario(context, mostrarNombre: false),
+        const SizedBox(width: 8),
+      ],
+    );
+  }
+
+  Widget menuLateral(
+    BuildContext context,
+    List<SeccionMenu> secciones, {
+    VoidCallback? antesDeAbrir,
+  }) {
+    final colores = Theme.of(context).colorScheme;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(4, 8, 4, 16),
+          child: Text(
+            'Menú Principal',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        for (final seccion in secciones)
+          Card(
+            elevation: 0,
+            margin: const EdgeInsets.only(bottom: 14),
+            child: Theme(
+              data: Theme.of(context).copyWith(
+                dividerColor: Colors.transparent,
+              ),
+              child: ExpansionTile(
+                initiallyExpanded: true,
+                title: Text(
+                  seccion.titulo,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colores.primary,
+                  ),
+                ),
+                children: [
+                  for (final opcion in seccion.opciones)
+                    ListTile(
+                      dense: true,
+                      title: Text(
+                        opcion.titulo,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: opcion.disponible
+                              ? colores.onSurface
+                              : colores.onSurfaceVariant,
+                        ),
+                      ),
+                      trailing: opcion.disponible
+                          ? const Icon(Icons.chevron_right, size: 18)
+                          : const Tooltip(
+                              message: 'En desarrollo',
+                              child: Icon(
+                                Icons.construction_outlined,
+                                size: 16,
+                              ),
+                            ),
+                      onTap: () {
+                        antesDeAbrir?.call();
+                        abrirOpcion(context, opcion);
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget barraInferior(BuildContext context, List<SeccionMenu> secciones) {
+    return NavigationBar(
+      selectedIndex: 0,
+      destinations: [
+        const NavigationDestination(
+          icon: Icon(Icons.home_outlined),
+          selectedIcon: Icon(Icons.home),
+          label: 'Inicio',
+        ),
+        for (final seccion in secciones)
+          NavigationDestination(
+            icon: Icon(seccion.icon),
+            label: seccion.titulo,
+          ),
+      ],
+      onDestinationSelected: (indice) {
+        if (indice == 0) return;
+
+        mostrarOpciones(context, secciones[indice - 1]);
+      },
+    );
+  }
+
+  void mostrarOpciones(BuildContext context, SeccionMenu seccion) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (hojaContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+              child: Text(
+                seccion.titulo,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            for (final opcion in seccion.opciones)
+              ListTile(
+                leading: Icon(opcion.icon),
+                title: Text(opcion.titulo),
+                subtitle: opcion.disponible ? null : const Text('En desarrollo'),
+                onTap: () {
+                  Navigator.pop(hojaContext);
+                  abrirOpcion(context, opcion);
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget tarjetaMetrica(BuildContext context, MetricaDashboard metrica) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    metrica.titulo,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                Icon(metrica.icon, color: colores.primary),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              '—',
+              style: TextStyle(
+                fontSize: 48,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              metrica.detalle,
+              style: TextStyle(
+                fontSize: 13,
+                color: colores.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget tarjetaMetricaMovil(BuildContext context, MetricaDashboard metrica) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 8,
+        ),
+        leading: CircleAvatar(
+          backgroundColor: colores.primaryContainer,
+          child: Icon(metrica.icon, color: colores.onPrimaryContainer),
+        ),
+        title: Text(
+          metrica.titulo,
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text('— · ${metrica.detalle}'),
+      ),
+    );
+  }
+
+  Widget filaMetricas(BuildContext context, List<MetricaDashboard> fila) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: SizedBox(
+        height: 190,
+        child: Row(
+          children: [
+            for (var i = 0; i < fila.length; i++) ...[
+              if (i > 0) const SizedBox(width: 16),
+              Expanded(child: tarjetaMetrica(context, fila[i])),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget contenido(BuildContext context, bool esEscritorio) {
+    final colores = Theme.of(context).colorScheme;
+    final lista = metricas();
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.all(esEscritorio ? 32 : 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Dashboard',
+            style: TextStyle(
+              fontSize: esEscritorio ? 34 : 28,
+              fontWeight: FontWeight.w400,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            esAdministrador
+                ? 'Estado operacional de recursos y solicitudes.'
+                : 'Información relacionada con tus reservas.',
+            style: TextStyle(
+              fontSize: 15,
+              color: colores.onSurfaceVariant,
+            ),
+          ),
+          SizedBox(height: esEscritorio ? 32 : 20),
+          Text(
+            esAdministrador ? 'Métricas del Sistema' : 'Mis reservas',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+              color: colores.primary,
+            ),
+          ),
+          const SizedBox(height: 16),
+          LayoutBuilder(
+            builder: (context, restricciones) {
+              if (restricciones.maxWidth < 700) {
+                return Column(
+                  children: [
+                    for (final metrica in lista)
+                      tarjetaMetricaMovil(context, metrica),
+                  ],
+                );
+              }
+
+              return Column(
+                children: [
+                  filaMetricas(context, lista.sublist(0, 3)),
+                  filaMetricas(context, lista.sublist(3)),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+          Card.outlined(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, color: colores.primary),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Las métricas mostrarán datos reales cuando el módulo de reservas esté implementado. Mientras tanto se muestran como "—".',
+                      style: TextStyle(color: colores.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1342,134 +1769,41 @@ class PanelPrincipalPage extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!SesionUsuario.activa) return const LoginPage();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'ReservaLab',
+    final secciones = menuSegunRol(context);
+    final esEscritorio = MediaQuery.of(context).size.width >= 900;
+
+    if (esEscritorio) {
+      return Scaffold(
+        appBar: barraEscritorio(context),
+        body: Row(
+          children: [
+            SizedBox(
+              width: 300,
+              child: menuLateral(context, secciones),
+            ),
+            const VerticalDivider(width: 1),
+            Expanded(child: contenido(context, true)),
+          ],
         ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
-            ),
-            child: Center(
-              child: Text(
-                usuario,
-              ),
-            ),
-          ),
-          IconButton(
-            tooltip: 'Cerrar sesión',
-            icon: const Icon(
-              Icons.logout,
-            ),
-            onPressed: () {
-              cerrarSesion(context);
+      );
+    }
+
+    return Scaffold(
+      appBar: barraMovil(context),
+      drawer: Drawer(
+        child: SafeArea(
+          child: menuLateral(
+            context,
+            secciones,
+            antesDeAbrir: () {
+              Navigator.pop(context);
             },
           ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: 1100,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Card(
-                  elevation: 3,
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Row(
-                      children: [
-                        const CircleAvatar(
-                          radius: 30,
-                          child: Icon(
-                            Icons.computer,
-                            size: 32,
-                          ),
-                        ),
-                        const SizedBox(width: 20),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Bienvenido a ReservaLab',
-                                style: TextStyle(
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Usuario: $usuario',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Rol: $nombreRol',
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 28),
-                const Text(
-                  'Panel principal',
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Seleccione una de las funciones disponibles del sistema.',
-                  style: TextStyle(
-                    fontSize: 16,
-                  ),
-                ),
-                for (final seccion in menuSegunRol(context))
-                  construirSeccion(context, seccion),
-                const SizedBox(height: 32),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.info_outline,
-                          size: 28,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            'Los módulos que todavía no fueron implementados se muestran como funciones en desarrollo.',
-                            style: TextStyle(
-                              color: Colors.grey[700],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
         ),
       ),
+      body: contenido(context, false),
+      bottomNavigationBar:
+          secciones.isEmpty ? null : barraInferior(context, secciones),
     );
   }
 }
@@ -1641,80 +1975,6 @@ class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
                 ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class ModuloCard extends StatelessWidget {
-  final IconData icon;
-  final String titulo;
-  final String descripcion;
-  final bool habilitado;
-  final VoidCallback onTap;
-
-  const ModuloCard({
-    super.key,
-    required this.icon,
-    required this.titulo,
-    required this.descripcion,
-    required this.habilitado,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      elevation: habilitado ? 3 : 1,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 42,
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      titulo,
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      descripcion,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.grey[700],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      habilitado ? 'Disponible' : 'En desarrollo',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: habilitado ? Colors.green : Colors.grey,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ),
         ),
       ),
