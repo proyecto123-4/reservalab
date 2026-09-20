@@ -138,6 +138,8 @@ class RegistroRequest(ValidacionesUsuario):
     tipo_persona: TipoPersona
     carrera: str | None = Field(default=None, max_length=150)
     curso: str | None = Field(default=None, max_length=30)
+    rol: RolUsuario = RolUsuario.SOLICITANTE
+    estado: EstadoUsuario = EstadoUsuario.ACTIVO
 
     @field_validator("password")
     @classmethod
@@ -146,12 +148,16 @@ class RegistroRequest(ValidacionesUsuario):
 
 
 class ModificarUsuarioRequest(ValidacionesUsuario):
+    # La contrasena NO se modifica aqui: la define el administrador al crear
+    # la cuenta y luego solo la cambia su dueno con la recuperacion por correo.
     usuario: str = Field(max_length=50)
     email: EmailStr
     nombre_completo: str = Field(max_length=100)
     tipo_persona: TipoPersona
     carrera: str | None = Field(default=None, max_length=150)
     curso: str | None = Field(default=None, max_length=30)
+    rol: RolUsuario | None = None
+    estado: EstadoUsuario | None = None
 
 
 class CambiarEstadoRequest(BaseModel):
@@ -262,13 +268,16 @@ def registro(
             password=hash_password(datos.password),
             email=datos.email,
             persona_id=persona.id,
-            rol=RolUsuario.SOLICITANTE,
-            estado=EstadoUsuario.ACTIVO
+            rol=datos.rol,
+            estado=datos.estado
         )
 
         db.add(usuario)
         db.flush()
-        print("[TRANSACCION] Usuario insertado, id:", usuario.id)
+        print(
+            "[TRANSACCION] Usuario insertado, id:", usuario.id,
+            "rol:", datos.rol.value, "estado:", datos.estado.value
+        )
 
         respuesta = {
             "mensaje": "Usuario registrado correctamente",
@@ -317,7 +326,7 @@ def listar_usuarios(
     db: Session = Depends(get_db),
     admin: Usuario = Depends(solo_admin)
 ):
-    usuarios = db.query(Usuario).all()
+    usuarios = db.query(Usuario).order_by(Usuario.id).all()
 
     resultado = []
 
@@ -377,6 +386,22 @@ def modificar_usuario(
 
     validar_datos_alumno(datos)
 
+    es_cuenta_propia = usuario.id == admin.id
+
+    # Un administrador no puede quitarse a si mismo el acceso al sistema.
+    if es_cuenta_propia:
+        if datos.rol is not None and datos.rol != usuario.rol:
+            raise HTTPException(
+                status_code=400,
+                detail="No puedes cambiar tu propio rol"
+            )
+
+        if datos.estado is not None and datos.estado != usuario.estado:
+            raise HTTPException(
+                status_code=400,
+                detail="No puedes cambiar tu propio estado"
+            )
+
     persona = usuario.persona
 
     usuario.usuario = datos.usuario
@@ -386,6 +411,36 @@ def modificar_usuario(
     persona.tipo_persona = datos.tipo_persona
     persona.carrera = datos.carrera
     persona.curso = datos.curso
+
+    # Si cambia el rol o el estado, se cierran las sesiones abiertas de ese
+    # usuario para que vuelva a iniciar sesion con los datos nuevos. Todo se
+    # guarda junto en un unico COMMIT.
+    cerrar_sesiones = False
+
+    if datos.rol is not None and datos.rol != usuario.rol:
+        print(
+            f"[ROL] {admin.usuario} cambio el rol de {usuario.usuario}: "
+            f"{usuario.rol.value} -> {datos.rol.value}"
+        )
+
+        usuario.rol = datos.rol
+        cerrar_sesiones = True
+
+    if datos.estado is not None and datos.estado != usuario.estado:
+        usuario.estado = datos.estado
+
+        if datos.estado == EstadoUsuario.INACTIVO:
+            print(f"[BAJA LOGICA] {admin.usuario} dio de baja a {usuario.usuario}")
+            cerrar_sesiones = True
+        else:
+            print(f"[BAJA LOGICA] {admin.usuario} reactivo a {usuario.usuario}")
+
+    if cerrar_sesiones and not es_cuenta_propia:
+        sesiones_cerradas = db.query(Sesion).filter(
+            Sesion.usuario_id == usuario.id
+        ).delete()
+
+        print(f"[SESIONES] cerradas de {usuario.usuario}: {sesiones_cerradas}")
 
     db.commit()
     db.refresh(usuario)

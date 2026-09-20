@@ -176,7 +176,7 @@ class CampoTexto extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final String etiqueta;
-  final IconData icono;
+  final IconData? icono;
   final String? Function(String?) validator;
   final bool validarAlEscribir;
   final String? errorServidor;
@@ -192,7 +192,7 @@ class CampoTexto extends StatefulWidget {
     required this.controller,
     required this.focusNode,
     required this.etiqueta,
-    required this.icono,
+    this.icono,
     required this.validator,
     this.validarAlEscribir = false,
     this.errorServidor,
@@ -272,7 +272,7 @@ class _CampoTextoState extends State<CampoTexto> {
       decoration: InputDecoration(
         labelText: widget.etiqueta,
         border: const OutlineInputBorder(),
-        prefixIcon: Icon(widget.icono),
+        prefixIcon: widget.icono == null ? null : Icon(widget.icono),
         suffixIcon: widget.esPassword
             ? IconButton(
                 tooltip: _ocultar ? 'Mostrar contraseña' : 'Ocultar contraseña',
@@ -1109,12 +1109,14 @@ class OpcionMenu {
   final IconData icon;
   final String titulo;
   final String descripcion;
+  final String? clave;
   final VoidCallback? accion;
 
   const OpcionMenu({
     required this.icon,
     required this.titulo,
     required this.descripcion,
+    this.clave,
     this.accion,
   });
 
@@ -1137,7 +1139,7 @@ class MetricaDashboard {
   const MetricaDashboard(this.icon, this.titulo, this.detalle);
 }
 
-class PanelPrincipalPage extends StatelessWidget {
+class PanelPrincipalPage extends StatefulWidget {
   final String usuario;
   final String rol;
 
@@ -1147,7 +1149,45 @@ class PanelPrincipalPage extends StatelessWidget {
     required this.rol,
   });
 
+  @override
+  State<PanelPrincipalPage> createState() => _PanelPrincipalPageState();
+}
+
+enum VistaPanel { inicio, usuarios, usuarioNuevo, usuarioEditar }
+
+class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
+  VistaPanel vista = VistaPanel.inicio;
+  Map<String, dynamic>? usuarioEnEdicion;
+
+  String get usuario => widget.usuario;
+  String get rol => widget.rol;
+
   bool get esAdministrador => rol == 'ADMINISTRADOR';
+
+  void abrirVista(VistaPanel nueva, {Map<String, dynamic>? usuarioEditar}) {
+    if (!esAdministrador && nueva != VistaPanel.inicio) return;
+
+    setState(() {
+      vista = nueva;
+      usuarioEnEdicion = usuarioEditar;
+    });
+  }
+
+  bool estaSeleccionada(OpcionMenu opcion) {
+    if (opcion.clave == 'usuarios') return vista != VistaPanel.inicio;
+
+    return false;
+  }
+
+  int indiceBarraInferior(List<SeccionMenu> secciones) {
+    if (vista == VistaPanel.inicio) return 0;
+
+    for (var i = 0; i < secciones.length; i++) {
+      if (secciones[i].opciones.any(estaSeleccionada)) return i + 1;
+    }
+
+    return 0;
+  }
 
   String get nombreRol {
     switch (rol) {
@@ -1192,17 +1232,8 @@ class PanelPrincipalPage extends StatelessWidget {
               icon: Icons.people,
               titulo: 'Mantenimiento de usuarios',
               descripcion: 'Alta, baja, modificación y consulta de usuarios.',
-              accion: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => UsuariosPage(
-                      usuario: usuario,
-                      rol: rol,
-                    ),
-                  ),
-                );
-              },
+              clave: 'usuarios',
+              accion: () => abrirVista(VistaPanel.usuarios),
             ),
             const OpcionMenu(
               icon: Icons.inventory_2,
@@ -1456,10 +1487,55 @@ class PanelPrincipalPage extends StatelessWidget {
     );
   }
 
+  String get tituloMovil {
+    switch (vista) {
+      case VistaPanel.usuarios:
+        return 'Usuarios';
+      case VistaPanel.usuarioNuevo:
+        return 'Nuevo usuario';
+      case VistaPanel.usuarioEditar:
+        return 'Editar usuario';
+      case VistaPanel.inicio:
+        return 'ReservaLab';
+    }
+  }
+
+  String? get subtituloMovil {
+    switch (vista) {
+      case VistaPanel.usuarios:
+        return 'ReservaLab';
+      case VistaPanel.usuarioNuevo:
+        return 'Crear perfil';
+      case VistaPanel.usuarioEditar:
+        return 'Modificar perfil';
+      case VistaPanel.inicio:
+        return null;
+    }
+  }
+
   AppBar barraMovil(BuildContext context) {
+    final subtitulo = subtituloMovil;
+
     return AppBar(
+      centerTitle: true,
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      title: const Text('ReservaLab'),
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            tituloMovil,
+            style: const TextStyle(fontSize: 20),
+          ),
+          if (subtitulo != null)
+            Text(
+              subtitulo,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+        ],
+      ),
       actions: [
         menuUsuario(context, mostrarNombre: false),
         const SizedBox(width: 8),
@@ -1487,6 +1563,28 @@ class PanelPrincipalPage extends StatelessWidget {
             ),
           ),
         ),
+        Card(
+          elevation: 0,
+          margin: const EdgeInsets.only(bottom: 14),
+          child: ListTile(
+            dense: true,
+            selected: vista == VistaPanel.inicio,
+            selectedColor: colores.primary,
+            selectedTileColor: colores.primaryContainer.withValues(alpha: 0.6),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            leading: const Icon(Icons.home_outlined, size: 20),
+            title: const Text(
+              'Inicio',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            onTap: () {
+              antesDeAbrir?.call();
+              abrirVista(VistaPanel.inicio);
+            },
+          ),
+        ),
         for (final seccion in secciones)
           Card(
             elevation: 0,
@@ -1509,15 +1607,27 @@ class PanelPrincipalPage extends StatelessWidget {
                   for (final opcion in seccion.opciones)
                     ListTile(
                       dense: true,
+                      selected: estaSeleccionada(opcion),
+                      selectedColor: colores.primary,
+                      selectedTileColor:
+                          colores.primaryContainer.withValues(alpha: 0.6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                       title: Text(
                         opcion.titulo,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 14,
-                          color: opcion.disponible
-                              ? colores.onSurface
-                              : colores.onSurfaceVariant,
+                          fontWeight: estaSeleccionada(opcion)
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: estaSeleccionada(opcion)
+                              ? colores.primary
+                              : opcion.disponible
+                                  ? colores.onSurface
+                                  : colores.onSurfaceVariant,
                         ),
                       ),
                       trailing: opcion.disponible
@@ -1544,7 +1654,7 @@ class PanelPrincipalPage extends StatelessWidget {
 
   Widget barraInferior(BuildContext context, List<SeccionMenu> secciones) {
     return NavigationBar(
-      selectedIndex: 0,
+      selectedIndex: indiceBarraInferior(secciones),
       destinations: [
         const NavigationDestination(
           icon: Icon(Icons.home_outlined),
@@ -1558,7 +1668,10 @@ class PanelPrincipalPage extends StatelessWidget {
           ),
       ],
       onDestinationSelected: (indice) {
-        if (indice == 0) return;
+        if (indice == 0) {
+          abrirVista(VistaPanel.inicio);
+          return;
+        }
 
         mostrarOpciones(context, secciones[indice - 1]);
       },
@@ -1765,6 +1878,36 @@ class PanelPrincipalPage extends StatelessWidget {
     );
   }
 
+  Widget contenidoActual(BuildContext context, bool esEscritorio) {
+    switch (vista) {
+      case VistaPanel.usuarios:
+        return UsuariosPage(
+          key: const ValueKey('usuarios'),
+          usuarioActual: usuario,
+          alNuevo: () => abrirVista(VistaPanel.usuarioNuevo),
+          alEditar: (datos) => abrirVista(
+            VistaPanel.usuarioEditar,
+            usuarioEditar: datos,
+          ),
+        );
+      case VistaPanel.usuarioNuevo:
+        return FormularioUsuarioPage(
+          key: const ValueKey('usuario-nuevo'),
+          usuarioActual: usuario,
+          alTerminar: () => abrirVista(VistaPanel.usuarios),
+        );
+      case VistaPanel.usuarioEditar:
+        return FormularioUsuarioPage(
+          key: ValueKey('usuario-editar-${usuarioEnEdicion?['id']}'),
+          usuario: usuarioEnEdicion,
+          usuarioActual: usuario,
+          alTerminar: () => abrirVista(VistaPanel.usuarios),
+        );
+      case VistaPanel.inicio:
+        return contenido(context, esEscritorio);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!SesionUsuario.activa) return const LoginPage();
@@ -1782,7 +1925,7 @@ class PanelPrincipalPage extends StatelessWidget {
               child: menuLateral(context, secciones),
             ),
             const VerticalDivider(width: 1),
-            Expanded(child: contenido(context, true)),
+            Expanded(child: contenidoActual(context, true)),
           ],
         ),
       );
@@ -1801,7 +1944,7 @@ class PanelPrincipalPage extends StatelessWidget {
           ),
         ),
       ),
-      body: contenido(context, false),
+      body: contenidoActual(context, false),
       bottomNavigationBar:
           secciones.isEmpty ? null : barraInferior(context, secciones),
     );
@@ -1982,14 +2125,17 @@ class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
   }
 }
 
+
 class UsuariosPage extends StatefulWidget {
-  final String usuario;
-  final String rol;
+  final String usuarioActual;
+  final VoidCallback alNuevo;
+  final ValueChanged<Map<String, dynamic>> alEditar;
 
   const UsuariosPage({
     super.key,
-    required this.usuario,
-    required this.rol,
+    required this.usuarioActual,
+    required this.alNuevo,
+    required this.alEditar,
   });
 
   @override
@@ -1997,13 +2143,28 @@ class UsuariosPage extends StatefulWidget {
 }
 
 class _UsuariosPageState extends State<UsuariosPage> {
+  static const TextStyle estiloEncabezado = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  final busquedaController = TextEditingController();
+
   List<dynamic> usuarios = [];
   bool cargando = true;
+  String busqueda = '';
 
   @override
   void initState() {
     super.initState();
     cargarUsuarios();
+  }
+
+  @override
+  void dispose() {
+    busquedaController.dispose();
+    super.dispose();
   }
 
   Future<void> cargarUsuarios() async {
@@ -2051,26 +2212,35 @@ class _UsuariosPageState extends State<UsuariosPage> {
     String estadoActual,
   ) async {
     final darDeBaja = estadoActual == 'ACTIVO';
+    final colores = Theme.of(context).colorScheme;
+
+    final textoBaja =
+        "El usuario '$nombreUsuario' pasará a estado INACTIVO. "
+        "Esto revocará inmediatamente su capacidad de iniciar sesión y "
+        "cerrará sus sesiones abiertas. Sus datos se conservan y podrá ser "
+        "reactivado posteriormente por un administrador.";
+
+    final textoReactivar =
+        "El usuario '$nombreUsuario' pasará a estado ACTIVO y podrá "
+        "volver a iniciar sesión.";
 
     final confirmado = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(darDeBaja ? 'Dar de baja al usuario' : 'Reactivar usuario'),
-        content: Text(
-          darDeBaja
-              ? '¿Deseas dar de baja a "$nombreUsuario"?\n\n'
-                  'No podrá iniciar sesión y se cerrarán sus sesiones abiertas. '
-                  'Sus datos se conservan y podrás reactivarlo cuando quieras.'
-              : '¿Deseas reactivar a "$nombreUsuario"?\n\n'
-                  'Podrá volver a iniciar sesión.',
+        title: Text(
+          darDeBaja ? 'Confirmar dar de baja' : 'Confirmar reactivación',
         ),
+        content: Text(darDeBaja ? textoBaja : textoReactivar),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Cancelar'),
           ),
-          ElevatedButton(
+          TextButton(
             onPressed: () => Navigator.pop(context, true),
+            style: darDeBaja
+                ? TextButton.styleFrom(foregroundColor: colores.error)
+                : null,
             child: Text(darDeBaja ? 'Dar de baja' : 'Reactivar'),
           ),
         ],
@@ -2121,210 +2291,613 @@ class _UsuariosPageState extends State<UsuariosPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (!SesionUsuario.activa) return const LoginPage();
+  List<dynamic> get usuariosFiltrados {
+    final texto = busqueda.trim().toLowerCase();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Gestión de usuarios',
+    if (texto.isEmpty) return usuarios;
+
+    return usuarios.where((usuario) {
+      final campos = [
+        usuario['nombre_completo'],
+        usuario['usuario'],
+        usuario['email'],
+      ];
+
+      return campos.any(
+        (campo) => (campo ?? '').toString().toLowerCase().contains(texto),
+      );
+    }).toList();
+  }
+
+  String iniciales(String nombre) {
+    final partes = nombre
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((parte) => parte.isNotEmpty)
+        .toList();
+
+    if (partes.isEmpty) return '?';
+
+    if (partes.length == 1) return partes.first.substring(0, 1).toUpperCase();
+
+    return (partes.first.substring(0, 1) + partes.last.substring(0, 1))
+        .toUpperCase();
+  }
+
+  Widget chipTipo(BuildContext context, String tipo) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        border: Border.all(color: colores.outline),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        tipo,
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+      ),
+    );
+  }
+
+  Widget chipEstado(String estado) {
+    final activo = estado == 'ACTIVO';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: activo ? const Color(0xFFE2F4E5) : const Color(0xFFFFE4C7),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        estado,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
+          color: activo ? const Color(0xFF1B6B2F) : const Color(0xFFB4470A),
         ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
+      ),
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                amplio ? 'Mantenimiento de usuarios' : 'Mantenimiento',
+                style: TextStyle(
+                  fontSize: amplio ? 34 : 26,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              if (amplio) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Administra los perfiles, tipos de personas, roles y estados de los usuarios en el sistema.',
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        FilledButton.icon(
+          onPressed: widget.alNuevo,
+          icon: const Icon(Icons.add),
+          label: const Text('Nuevo usuario'),
+        ),
+      ],
+    );
+  }
+
+  Widget barraBusqueda(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: TextField(
+          controller: busquedaController,
+          onChanged: (valor) {
+            setState(() {
+              busqueda = valor;
+            });
+          },
+          decoration: InputDecoration(
+            hintText: 'Buscar por nombre, usuario o correo...',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: busqueda.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Limpiar búsqueda',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      busquedaController.clear();
+
+                      setState(() {
+                        busqueda = '';
+                      });
+                    },
+                  ),
+            filled: true,
+            fillColor: colores.surfaceContainerHighest,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(30),
+              borderSide: BorderSide.none,
             ),
-            child: Center(
-              child: Text(
-                'Usuario: ${widget.usuario}',
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget celdaEncabezado(String texto, int flex) {
+    return Expanded(
+      flex: flex,
+      child: Text(texto, style: estiloEncabezado),
+    );
+  }
+
+  Widget botonBaja(
+    Map<String, dynamic> usuario,
+    String estado, {
+    required bool compacto,
+  }) {
+    final activo = estado == 'ACTIVO';
+    final esCuentaPropia = usuario['usuario'] == widget.usuarioActual;
+
+    final tooltip = esCuentaPropia
+        ? 'No puedes darte de baja a ti mismo'
+        : activo
+            ? 'Dar de baja'
+            : 'Reactivar';
+
+    final accion = esCuentaPropia
+        ? null
+        : () {
+            confirmarCambioEstado(
+              usuario['id'],
+              usuario['usuario'],
+              estado,
+            );
+          };
+
+    // Basurero para dar de baja (baja logica: no se borra nada).
+    // Basurero con flecha de retorno para reactivar.
+    final icono =
+        activo ? Icons.delete_outline : Icons.restore_from_trash_outlined;
+
+    if (compacto) {
+      return IconButton(
+        tooltip: tooltip,
+        icon: Icon(icono),
+        onPressed: accion,
+      );
+    }
+
+    final boton = OutlinedButton.icon(
+      onPressed: accion,
+      icon: Icon(icono, size: 18),
+      label: Text(activo ? 'Dar de baja' : 'Reactivar'),
+    );
+
+    if (esCuentaPropia) {
+      return Tooltip(message: tooltip, child: boton);
+    }
+
+    return boton;
+  }
+
+  Widget filaTabla(BuildContext context, Map<String, dynamic> usuario) {
+    final colores = Theme.of(context).colorScheme;
+
+    final estado = (usuario['estado'] ?? 'ACTIVO').toString();
+    final activo = estado == 'ACTIVO';
+    final nombre = (usuario['nombre_completo'] ?? 'Sin nombre').toString();
+
+    final estiloTexto = TextStyle(
+      fontSize: 14,
+      color: activo ? colores.onSurface : colores.onSurfaceVariant,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 3,
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: colores.primaryContainer,
+                  child: Text(
+                    iniciales(nombre),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: colores.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    nombre,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: estiloTexto.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(
+              (usuario['usuario'] ?? '').toString(),
+              overflow: TextOverflow.ellipsis,
+              style: estiloTexto,
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              (usuario['email'] ?? '').toString(),
+              overflow: TextOverflow.ellipsis,
+              style: estiloTexto,
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipTipo(
+                context,
+                (usuario['tipo_persona'] ?? '').toString(),
               ),
             ),
           ),
-          IconButton(
-            tooltip: 'Cerrar sesión',
-            icon: const Icon(
-              Icons.logout,
+          Expanded(
+            flex: 3,
+            child: Text(
+              (usuario['rol'] ?? '').toString(),
+              overflow: TextOverflow.ellipsis,
+              style: estiloTexto,
             ),
-            onPressed: () {
-              cerrarSesion(context);
-            },
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipEstado(estado),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: 'Modificar usuario',
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: () => widget.alEditar(usuario),
+                ),
+                botonBaja(usuario, estado, compacto: true),
+              ],
+            ),
           ),
         ],
       ),
-      body: cargando
-          ? const Center(
-              child: CircularProgressIndicator(),
-            )
-          : Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                children: [
-                  Row(
+    );
+  }
+
+  Widget tabla(BuildContext context, List<dynamic> lista) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Container(
+            color: colores.surfaceContainerHigh,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: Row(
+              children: [
+                celdaEncabezado('Nombre', 3),
+                celdaEncabezado('Usuario', 2),
+                celdaEncabezado('Correo electrónico', 3),
+                celdaEncabezado('Tipo de persona', 3),
+                celdaEncabezado('Rol de acceso', 3),
+                celdaEncabezado('Estado', 2),
+                const SizedBox(
+                  width: 96,
+                  child: Text(
+                    'Acciones',
+                    textAlign: TextAlign.right,
+                    style: estiloEncabezado,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (final usuario in lista) ...[
+            Divider(height: 1, color: colores.outlineVariant),
+            filaTabla(context, usuario),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget tarjetaUsuario(BuildContext context, Map<String, dynamic> usuario) {
+    final colores = Theme.of(context).colorScheme;
+
+    final estado = (usuario['estado'] ?? 'ACTIVO').toString();
+    final activo = estado == 'ACTIVO';
+    final nombre = (usuario['nombre_completo'] ?? 'Sin nombre').toString();
+    final nombreUsuario = (usuario['usuario'] ?? '').toString();
+    final tipo = (usuario['tipo_persona'] ?? '').toString();
+    final rol = (usuario['rol'] ?? '').toString();
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Expanded(
-                        child: Text(
-                          'Usuarios registrados',
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
-                          ),
+                      Text(
+                        nombre,
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: activo
+                              ? colores.onSurface
+                              : colores.onSurfaceVariant,
                         ),
                       ),
-                      ElevatedButton.icon(
-                        onPressed: () async {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const AgregarUsuarioPage(),
-                            ),
-                          );
-
-                          cargarUsuarios();
-                        },
-                        icon: const Icon(
-                          Icons.person_add,
-                        ),
-                        label: const Text(
-                          'Agregar usuario',
+                      const SizedBox(height: 4),
+                      Text(
+                        '@$nombreUsuario • $tipo • $rol',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colores.onSurfaceVariant,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 20),
-                  Expanded(
-                    child: usuarios.isEmpty
-                        ? const Center(
-                            child: Text(
-                              'No hay usuarios registrados',
-                            ),
-                          )
-                        : ListView.builder(
-                            itemCount: usuarios.length,
-                            itemBuilder: (context, index) {
-                              final usuario = usuarios[index];
-
-                              final estado = usuario['estado'] ?? 'ACTIVO';
-                              final esCuentaPropia =
-                                  usuario['usuario'] == widget.usuario;
-                              final textoEstado = estado == 'ACTIVO'
-                                  ? 'ACTIVO'
-                                  : 'INACTIVO (dado de baja)';
-
-                              return Card(
-                                margin: const EdgeInsets.only(
-                                  bottom: 12,
-                                ),
-                                color: estado == 'ACTIVO'
-                                    ? null
-                                    : Colors.grey.shade200,
-                                child: ListTile(
-                                  leading: CircleAvatar(
-                                    child: Text(
-                                      (usuario['usuario'] ?? '?')
-                                          .toString()
-                                          .substring(0, 1)
-                                          .toUpperCase(),
-                                    ),
-                                  ),
-                                  title: Text(
-                                    usuario['usuario'] ?? 'Sin usuario',
-                                  ),
-                                  subtitle: Text(
-                                    '${usuario['nombre_completo'] ?? 'Sin nombre'}\n'
-                                    'Tipo: ${usuario['tipo_persona'] ?? 'Sin tipo'}\n'
-                                    'Rol: ${usuario['rol'] ?? 'Sin rol'}\n'
-                                    'Estado: $textoEstado',
-                                  ),
-                                  isThreeLine: true,
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        tooltip: 'Modificar usuario',
-                                        icon: const Icon(
-                                          Icons.edit,
-                                        ),
-                                        onPressed: () async {
-                                          await Navigator.push(
-                                            context,
-                                            MaterialPageRoute(
-                                              builder: (context) =>
-                                                  ModificarUsuarioPage(
-                                                usuario: usuario,
-                                              ),
-                                            ),
-                                          );
-
-                                          cargarUsuarios();
-                                        },
-                                      ),
-                                      IconButton(
-                                        tooltip: esCuentaPropia
-                                            ? 'No puedes darte de baja a ti mismo'
-                                            : estado == 'ACTIVO'
-                                                ? 'Dar de baja'
-                                                : 'Reactivar',
-                                        icon: Icon(
-                                          estado == 'ACTIVO'
-                                              ? Icons.person_off
-                                              : Icons.person_add_alt_1,
-                                        ),
-                                        onPressed: esCuentaPropia
-                                            ? null
-                                            : () {
-                                                confirmarCambioEstado(
-                                                  usuario['id'],
-                                                  usuario['usuario'],
-                                                  estado,
-                                                );
-                                              },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 12),
+                chipEstado(estado),
+              ],
             ),
+            const SizedBox(height: 12),
+            Divider(height: 1, color: colores.outlineVariant),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text(
+                  'Acciones:',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => widget.alEditar(usuario),
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: const Text('Editar'),
+                      ),
+                      botonBaja(usuario, estado, compacto: false),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget cuerpoLista(BuildContext context, bool esTabla) {
+    if (cargando) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final lista = usuariosFiltrados;
+
+    if (lista.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: Text(
+            usuarios.isEmpty
+                ? 'No hay usuarios registrados'
+                : 'No se encontraron usuarios para "$busqueda"',
+          ),
+        ),
+      );
+    }
+
+    if (esTabla) return tabla(context, lista);
+
+    return Column(
+      children: [
+        for (final usuario in lista) tarjetaUsuario(context, usuario),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final ancho = restricciones.maxWidth;
+        final amplio = ancho >= 600;
+        final esTabla = ancho >= 940;
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              encabezado(context, amplio),
+              SizedBox(height: amplio ? 24 : 16),
+              barraBusqueda(context),
+              const SizedBox(height: 20),
+              cuerpoLista(context, esTabla),
+            ],
+          ),
+        );
+      },
     );
   }
 }
 
-class AgregarUsuarioPage extends StatefulWidget {
-  const AgregarUsuarioPage({super.key});
+class FormularioUsuarioPage extends StatefulWidget {
+  final Map<String, dynamic>? usuario;
+  final String usuarioActual;
+  final VoidCallback alTerminar;
+
+  const FormularioUsuarioPage({
+    super.key,
+    this.usuario,
+    required this.usuarioActual,
+    required this.alTerminar,
+  });
 
   @override
-  State<AgregarUsuarioPage> createState() => _AgregarUsuarioPageState();
+  State<FormularioUsuarioPage> createState() => _FormularioUsuarioPageState();
 }
 
-class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
+class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
   final _formKey = GlobalKey<FormState>();
 
-  final usuarioController = TextEditingController();
+  late final TextEditingController usuarioController;
+  late final TextEditingController emailController;
+  late final TextEditingController nombreController;
+  late final TextEditingController carreraController;
+  late final TextEditingController cursoController;
   final passwordController = TextEditingController();
   final repetirPasswordController = TextEditingController();
-  final emailController = TextEditingController();
-  final nombreController = TextEditingController();
-  final carreraController = TextEditingController();
-  final cursoController = TextEditingController();
 
   final usuarioFocusNode = FocusNode();
-  final passwordFocusNode = FocusNode();
-  final repetirPasswordFocusNode = FocusNode();
   final emailFocusNode = FocusNode();
   final nombreFocusNode = FocusNode();
   final carreraFocusNode = FocusNode();
   final cursoFocusNode = FocusNode();
+  final passwordFocusNode = FocusNode();
+  final repetirPasswordFocusNode = FocusNode();
 
-  String tipoPersona = 'ALUMNO';
+  late String tipoPersona;
+  late String rol;
+  late String estado;
 
   bool cargando = false;
   bool validarAlEscribir = false;
   Map<String, String> erroresServidor = {};
+
+  bool get esEdicion => widget.usuario != null;
+
+  bool get esCuentaPropia =>
+      esEdicion && widget.usuario!['usuario'] == widget.usuarioActual;
+
+  @override
+  void initState() {
+    super.initState();
+
+    final usuario = widget.usuario;
+
+    usuarioController = TextEditingController(
+      text: usuario?['usuario']?.toString() ?? '',
+    );
+
+    emailController = TextEditingController(
+      text: usuario?['email']?.toString() ?? '',
+    );
+
+    nombreController = TextEditingController(
+      text: usuario?['nombre_completo']?.toString() ?? '',
+    );
+
+    carreraController = TextEditingController(
+      text: usuario?['carrera']?.toString() ?? '',
+    );
+
+    cursoController = TextEditingController(
+      text: usuario?['curso']?.toString() ?? '',
+    );
+
+    tipoPersona = usuario?['tipo_persona']?.toString() ?? 'ALUMNO';
+    rol = usuario?['rol']?.toString() ?? 'SOLICITANTE';
+    estado = usuario?['estado']?.toString() ?? 'ACTIVO';
+  }
+
+  @override
+  void dispose() {
+    usuarioController.dispose();
+    emailController.dispose();
+    nombreController.dispose();
+    carreraController.dispose();
+    cursoController.dispose();
+    passwordController.dispose();
+    repetirPasswordController.dispose();
+
+    usuarioFocusNode.dispose();
+    emailFocusNode.dispose();
+    nombreFocusNode.dispose();
+    carreraFocusNode.dispose();
+    cursoFocusNode.dispose();
+    passwordFocusNode.dispose();
+    repetirPasswordFocusNode.dispose();
+
+    super.dispose();
+  }
 
   void limpiarError(String campo) {
     if (erroresServidor.containsKey(campo)) {
@@ -2334,7 +2907,12 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
     }
   }
 
-  Future<void> registrarUsuario() async {
+  String? validarPassword(String? valor) => Validadores.password(valor);
+
+  String? validarRepetirPassword(String? valor) =>
+      Validadores.repetirPassword(valor, passwordController.text);
+
+  Future<void> guardar() async {
     setState(() {
       validarAlEscribir = true;
     });
@@ -2342,20 +2920,7 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
     final esAlumno = tipoPersona == 'ALUMNO';
 
     if (!_formKey.currentState!.validate()) {
-      enfocarPrimerError([
-        (usuarioFocusNode, () => Validadores.usuario(usuarioController.text)),
-        (
-          passwordFocusNode,
-          () => Validadores.password(passwordController.text),
-        ),
-        (
-          repetirPasswordFocusNode,
-          () => Validadores.repetirPassword(
-                repetirPasswordController.text,
-                passwordController.text,
-              ),
-        ),
-        (emailFocusNode, () => Validadores.email(emailController.text)),
+      final campos = <(FocusNode, String? Function())>[
         (
           nombreFocusNode,
           () => Validadores.nombreCompleto(nombreController.text),
@@ -2368,26 +2933,59 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
           cursoFocusNode,
           () => esAlumno ? Validadores.curso(cursoController.text) : null,
         ),
-      ]);
+        (usuarioFocusNode, () => Validadores.usuario(usuarioController.text)),
+        (emailFocusNode, () => Validadores.email(emailController.text)),
+      ];
+
+      // La contraseña solo se valida al crear el usuario.
+      if (!esEdicion) {
+        campos.add(
+          (
+            passwordFocusNode,
+            () => validarPassword(passwordController.text),
+          ),
+        );
+
+        campos.add(
+          (
+            repetirPasswordFocusNode,
+            () => validarRepetirPassword(repetirPasswordController.text),
+          ),
+        );
+      }
+
+      enfocarPrimerError(campos);
       return;
     }
 
-    final datos = {
+    final datos = <String, dynamic>{
       'usuario': usuarioController.text.trim(),
-      'password': passwordController.text,
       'email': emailController.text.trim(),
       'nombre_completo': nombreController.text.trim(),
       'tipo_persona': tipoPersona,
       'carrera': esAlumno ? carreraController.text.trim() : null,
       'curso': esAlumno ? cursoController.text.trim() : null,
+      'rol': rol,
+      'estado': estado,
     };
+
+    // La contraseña solo se define al crear el usuario. Al modificar no se
+    // envia: la cambia el propio usuario con la recuperacion por correo.
+    if (!esEdicion) {
+      datos['password'] = passwordController.text;
+    }
 
     setState(() {
       cargando = true;
     });
 
     try {
-      final respuesta = await ApiAutenticada.post('/registro', datos);
+      final respuesta = esEdicion
+          ? await ApiAutenticada.put(
+              '/usuarios/${widget.usuario!['id']}',
+              datos,
+            )
+          : await ApiAutenticada.post('/registro', datos);
 
       if (!mounted) return;
 
@@ -2400,17 +2998,22 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
       final resultado = decodificar(respuesta.body);
 
       if (respuesta.statusCode == 200 || respuesta.statusCode == 201) {
-        mostrarMensaje(context, 'Usuario registrado correctamente');
+        mostrarMensaje(
+          context,
+          esEdicion
+              ? 'Usuario modificado correctamente'
+              : 'Usuario registrado correctamente',
+        );
 
-        Navigator.pop(context);
+        widget.alTerminar();
       } else {
         final focos = {
+          'nombre_completo': nombreFocusNode,
+          'carrera': carreraFocusNode,
+          'curso': cursoFocusNode,
           'usuario': usuarioFocusNode,
+          'email': emailFocusNode,
           'password': passwordFocusNode,
-          'email': emailFocusNode,
-          'nombre_completo': nombreFocusNode,
-          'carrera': carreraFocusNode,
-          'curso': cursoFocusNode,
         };
 
         final errores = {
@@ -2432,7 +3035,12 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
         } else {
           mostrarMensaje(
             context,
-            mensajeDe(resultado, 'No se pudo registrar el usuario'),
+            mensajeDe(
+              resultado,
+              esEdicion
+                  ? 'No se pudo modificar el usuario'
+                  : 'No se pudo registrar el usuario',
+            ),
           );
         }
       }
@@ -2447,604 +3055,418 @@ class _AgregarUsuarioPageState extends State<AgregarUsuarioPage> {
     }
   }
 
-  @override
-  void dispose() {
-    usuarioController.dispose();
-    passwordController.dispose();
-    repetirPasswordController.dispose();
-    emailController.dispose();
-    nombreController.dispose();
-    carreraController.dispose();
-    cursoController.dispose();
-
-    usuarioFocusNode.dispose();
-    passwordFocusNode.dispose();
-    repetirPasswordFocusNode.dispose();
-    emailFocusNode.dispose();
-    nombreFocusNode.dispose();
-    carreraFocusNode.dispose();
-    cursoFocusNode.dispose();
-
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final esAlumno = tipoPersona == 'ALUMNO';
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Agregar usuario',
-        ),
-      ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: SizedBox(
-            width: 500,
-            child: Card(
-              elevation: 4,
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    children: [
-                      const Text(
-                        'Nuevo usuario',
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      CampoTexto(
-                        controller: usuarioController,
-                        focusNode: usuarioFocusNode,
-                        etiqueta: 'Usuario',
-                        icono: Icons.person,
-                        validator: Validadores.usuario,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['usuario'],
-                        onCambio: () => limpiarError('usuario'),
-                        onEnviar: (_) {
-                          passwordFocusNode.requestFocus();
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: passwordController,
-                        focusNode: passwordFocusNode,
-                        etiqueta: 'Contraseña',
-                        icono: Icons.lock,
-                        esPassword: true,
-                        validator: Validadores.password,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['password'],
-                        onCambio: () => limpiarError('password'),
-                        onEnviar: (_) {
-                          repetirPasswordFocusNode.requestFocus();
-                        },
-                      ),
-                      RequisitosPassword(
-                        controller: passwordController,
-                        focusNode: passwordFocusNode,
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: repetirPasswordController,
-                        focusNode: repetirPasswordFocusNode,
-                        etiqueta: 'Repetir contraseña',
-                        icono: Icons.lock_outline,
-                        esPassword: true,
-                        validator: (valor) => Validadores.repetirPassword(
-                          valor,
-                          passwordController.text,
-                        ),
-                        validarAlEscribir: validarAlEscribir,
-                        revalidarCuando: passwordController,
-                        onEnviar: (_) {
-                          emailFocusNode.requestFocus();
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: emailController,
-                        focusNode: emailFocusNode,
-                        etiqueta: 'Correo electrónico',
-                        icono: Icons.email,
-                        teclado: TextInputType.emailAddress,
-                        validator: Validadores.email,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['email'],
-                        onCambio: () => limpiarError('email'),
-                        onEnviar: (_) {
-                          nombreFocusNode.requestFocus();
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: nombreController,
-                        focusNode: nombreFocusNode,
-                        etiqueta: 'Nombre completo',
-                        icono: Icons.badge,
-                        validator: Validadores.nombreCompleto,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['nombre_completo'],
-                        onCambio: () => limpiarError('nombre_completo'),
-                        accion: esAlumno
-                            ? TextInputAction.next
-                            : TextInputAction.done,
-                        onEnviar: (_) {
-                          if (esAlumno) {
-                            carreraFocusNode.requestFocus();
-                          } else {
-                            registrarUsuario();
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      DropdownButtonFormField<String>(
-                        initialValue: tipoPersona,
-                        decoration: const InputDecoration(
-                          labelText: 'Tipo de persona',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'ALUMNO',
-                            child: Text('Alumno'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'PROFESOR',
-                            child: Text('Profesor'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'FUNCIONARIO',
-                            child: Text('Funcionario'),
-                          ),
-                        ],
-                        onChanged: (valor) {
-                          if (valor == null) return;
-
-                          setState(() {
-                            tipoPersona = valor;
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      if (esAlumno) ...[
-                        CampoTexto(
-                          controller: carreraController,
-                          focusNode: carreraFocusNode,
-                          etiqueta: 'Carrera',
-                          icono: Icons.school,
-                          validator: Validadores.carrera,
-                          validarAlEscribir: validarAlEscribir,
-                          errorServidor: erroresServidor['carrera'],
-                          onCambio: () => limpiarError('carrera'),
-                          onEnviar: (_) {
-                            cursoFocusNode.requestFocus();
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        CampoTexto(
-                          controller: cursoController,
-                          focusNode: cursoFocusNode,
-                          etiqueta: 'Curso',
-                          icono: Icons.class_,
-                          validator: Validadores.curso,
-                          validarAlEscribir: validarAlEscribir,
-                          errorServidor: erroresServidor['curso'],
-                          onCambio: () => limpiarError('curso'),
-                          accion: TextInputAction.done,
-                          onEnviar: (_) {
-                            registrarUsuario();
-                          },
-                        ),
-                      ],
-                      const SizedBox(height: 24),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: cargando ? null : registrarUsuario,
-                          icon: const Icon(
-                            Icons.save,
-                          ),
-                          label: cargando
-                              ? const SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text(
-                                  'Registrar usuario',
-                                ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class ModificarUsuarioPage extends StatefulWidget {
-  final Map<String, dynamic> usuario;
-
-  const ModificarUsuarioPage({
-    super.key,
-    required this.usuario,
-  });
-
-  @override
-  State<ModificarUsuarioPage> createState() => _ModificarUsuarioPageState();
-}
-
-class _ModificarUsuarioPageState extends State<ModificarUsuarioPage> {
-  final _formKey = GlobalKey<FormState>();
-
-  late final TextEditingController usuarioController;
-  late final TextEditingController emailController;
-  late final TextEditingController nombreController;
-  late final TextEditingController carreraController;
-  late final TextEditingController cursoController;
-
-  late final FocusNode usuarioFocusNode;
-  late final FocusNode emailFocusNode;
-  late final FocusNode nombreFocusNode;
-  late final FocusNode carreraFocusNode;
-  late final FocusNode cursoFocusNode;
-
-  late String tipoPersona;
-
-  bool cargando = false;
-  bool validarAlEscribir = false;
-  Map<String, String> erroresServidor = {};
-
-  @override
-  void initState() {
-    super.initState();
-
-    usuarioController = TextEditingController(
-      text: widget.usuario['usuario']?.toString() ?? '',
-    );
-
-    emailController = TextEditingController(
-      text: widget.usuario['email']?.toString() ?? '',
-    );
-
-    nombreController = TextEditingController(
-      text: widget.usuario['nombre_completo']?.toString() ?? '',
-    );
-
-    carreraController = TextEditingController(
-      text: widget.usuario['carrera']?.toString() ?? '',
-    );
-
-    cursoController = TextEditingController(
-      text: widget.usuario['curso']?.toString() ?? '',
-    );
-
-    usuarioFocusNode = FocusNode();
-    emailFocusNode = FocusNode();
-    nombreFocusNode = FocusNode();
-    carreraFocusNode = FocusNode();
-    cursoFocusNode = FocusNode();
-
-    tipoPersona = widget.usuario['tipo_persona']?.toString() ?? 'ALUMNO';
-  }
-
-  void limpiarError(String campo) {
-    if (erroresServidor.containsKey(campo)) {
-      setState(() {
-        erroresServidor.remove(campo);
-      });
-    }
-  }
-
-  Future<void> modificarUsuario() async {
-    setState(() {
-      validarAlEscribir = true;
-    });
-
-    final esAlumno = tipoPersona == 'ALUMNO';
-
-    if (!_formKey.currentState!.validate()) {
-      enfocarPrimerError([
-        (usuarioFocusNode, () => Validadores.usuario(usuarioController.text)),
-        (emailFocusNode, () => Validadores.email(emailController.text)),
-        (
-          nombreFocusNode,
-          () => Validadores.nombreCompleto(nombreController.text),
-        ),
-        (
-          carreraFocusNode,
-          () => esAlumno ? Validadores.carrera(carreraController.text) : null,
-        ),
-        (
-          cursoFocusNode,
-          () => esAlumno ? Validadores.curso(cursoController.text) : null,
-        ),
-      ]);
-      return;
-    }
-
-    final datos = {
-      'usuario': usuarioController.text.trim(),
-      'email': emailController.text.trim(),
-      'nombre_completo': nombreController.text.trim(),
-      'tipo_persona': tipoPersona,
-      'carrera': esAlumno ? carreraController.text.trim() : null,
-      'curso': esAlumno ? cursoController.text.trim() : null,
-    };
-
-    setState(() {
-      cargando = true;
-    });
-
-    try {
-      final respuesta = await ApiAutenticada.put(
-        '/usuarios/${widget.usuario['id']}',
-        datos,
+  Widget fila(bool ancho, Widget primero, Widget segundo) {
+    if (!ancho) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          primero,
+          const SizedBox(height: 16),
+          segundo,
+        ],
       );
-
-      if (!mounted) return;
-
-      setState(() {
-        cargando = false;
-      });
-
-      if (!SesionUsuario.activa) return;
-
-      final resultado = decodificar(respuesta.body);
-
-      if (respuesta.statusCode == 200) {
-        mostrarMensaje(context, 'Usuario modificado correctamente');
-
-        Navigator.pop(context);
-      } else {
-        final focos = {
-          'usuario': usuarioFocusNode,
-          'email': emailFocusNode,
-          'nombre_completo': nombreFocusNode,
-          'carrera': carreraFocusNode,
-          'curso': cursoFocusNode,
-        };
-
-        final errores = {
-          for (final entrada in erroresDe(resultado).entries)
-            if (focos.containsKey(entrada.key)) entrada.key: entrada.value,
-        };
-
-        if (errores.isNotEmpty) {
-          setState(() {
-            erroresServidor = errores;
-          });
-
-          for (final campo in focos.keys) {
-            if (errores.containsKey(campo)) {
-              focos[campo]!.requestFocus();
-              break;
-            }
-          }
-        } else {
-          mostrarMensaje(
-            context,
-            mensajeDe(resultado, 'No se pudo modificar el usuario'),
-          );
-        }
-      }
-    } catch (e) {
-      if (!mounted) return;
-
-      setState(() {
-        cargando = false;
-      });
-
-      mostrarMensaje(context, 'No se pudo conectar con el servidor');
     }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: primero),
+        const SizedBox(width: 16),
+        Expanded(child: segundo),
+      ],
+    );
   }
 
-  @override
-  void dispose() {
-    usuarioController.dispose();
-    emailController.dispose();
-    nombreController.dispose();
-    carreraController.dispose();
-    cursoController.dispose();
+  Widget tituloSeccion(BuildContext context, String texto) {
+    return Text(
+      texto,
+      style: TextStyle(
+        fontSize: 20,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
 
-    usuarioFocusNode.dispose();
-    emailFocusNode.dispose();
-    nombreFocusNode.dispose();
-    carreraFocusNode.dispose();
-    cursoFocusNode.dispose();
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
 
-    super.dispose();
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        IconButton.filledTonal(
+          tooltip: 'Volver',
+          onPressed: widget.alTerminar,
+          icon: const Icon(Icons.arrow_back),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                esEdicion ? 'Editar usuario' : 'Nuevo usuario',
+                style: TextStyle(
+                  fontSize: amplio ? 32 : 26,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                esEdicion
+                    ? 'Actualiza la información personal, tipo de persona, estado de cuenta y rol administrativo.'
+                    : 'Registrar una nueva persona en ReservaLab con sus datos y perfil de acceso correspondientes.',
+                style: TextStyle(
+                  fontSize: 15,
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // Campo de solo lectura: se muestra como en el diseño pero no se puede editar.
+  Widget campoBloqueado(String etiqueta) {
+    return TextFormField(
+      enabled: false,
+      initialValue: '••••••••••••',
+      decoration: InputDecoration(
+        labelText: etiqueta,
+        border: const OutlineInputBorder(),
+        suffixIcon: const Icon(Icons.lock_outline),
+      ),
+    );
+  }
+
+  Widget campoEstado(bool ancho) {
+    if (ancho) {
+      return DropdownButtonFormField<String>(
+        initialValue: estado,
+        decoration: const InputDecoration(
+          labelText: 'Estado *',
+          border: OutlineInputBorder(),
+        ),
+        items: const [
+          DropdownMenuItem(value: 'ACTIVO', child: Text('ACTIVO')),
+          DropdownMenuItem(value: 'INACTIVO', child: Text('INACTIVO')),
+        ],
+        onChanged: esCuentaPropia
+            ? null
+            : (valor) {
+                if (valor == null) return;
+
+                setState(() {
+                  estado = valor;
+                });
+              },
+      );
+    }
+
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text('Estado * ($estado)'),
+      value: estado == 'ACTIVO',
+      onChanged: esCuentaPropia
+          ? null
+          : (activo) {
+              setState(() {
+                estado = activo ? 'ACTIVO' : 'INACTIVO';
+              });
+            },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
     final esAlumno = tipoPersona == 'ALUMNO';
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Modificar usuario',
-        ),
-      ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: SizedBox(
-            width: 500,
-            child: Card(
-              elevation: 4,
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    children: [
-                      const Text(
-                        'Modificar usuario',
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      CampoTexto(
-                        controller: usuarioController,
-                        focusNode: usuarioFocusNode,
-                        etiqueta: 'Usuario',
-                        icono: Icons.person,
-                        validator: Validadores.usuario,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['usuario'],
-                        onCambio: () => limpiarError('usuario'),
-                        onEnviar: (_) {
-                          emailFocusNode.requestFocus();
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: emailController,
-                        focusNode: emailFocusNode,
-                        etiqueta: 'Correo electrónico',
-                        icono: Icons.email,
-                        teclado: TextInputType.emailAddress,
-                        validator: Validadores.email,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['email'],
-                        onCambio: () => limpiarError('email'),
-                        onEnviar: (_) {
-                          nombreFocusNode.requestFocus();
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: nombreController,
-                        focusNode: nombreFocusNode,
-                        etiqueta: 'Nombre completo',
-                        icono: Icons.badge,
-                        validator: Validadores.nombreCompleto,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: erroresServidor['nombre_completo'],
-                        onCambio: () => limpiarError('nombre_completo'),
-                        accion: esAlumno
-                            ? TextInputAction.next
-                            : TextInputAction.done,
-                        onEnviar: (_) {
-                          if (esAlumno) {
-                            carreraFocusNode.requestFocus();
-                          } else {
-                            modificarUsuario();
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      DropdownButtonFormField<String>(
-                        initialValue: tipoPersona,
-                        decoration: const InputDecoration(
-                          labelText: 'Tipo de persona',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'ALUMNO',
-                            child: Text('Alumno'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'PROFESOR',
-                            child: Text('Profesor'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'FUNCIONARIO',
-                            child: Text('Funcionario'),
-                          ),
-                        ],
-                        onChanged: (valor) {
-                          if (valor == null) return;
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final amplio = restricciones.maxWidth >= 600;
+        final ancho = restricciones.maxWidth >= 720;
 
-                          setState(() {
-                            tipoPersona = valor;
+        final campoNombre = CampoTexto(
+          controller: nombreController,
+          focusNode: nombreFocusNode,
+          etiqueta: 'Nombre completo *',
+          validator: Validadores.nombreCompleto,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['nombre_completo'],
+          onCambio: () => limpiarError('nombre_completo'),
+          onEnviar: (_) {
+            if (esAlumno) {
+              carreraFocusNode.requestFocus();
+            } else {
+              usuarioFocusNode.requestFocus();
+            }
+          },
+        );
 
-                            if (tipoPersona != 'ALUMNO') {
-                              carreraController.clear();
-                              cursoController.clear();
-                            }
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      if (esAlumno) ...[
-                        CampoTexto(
-                          controller: carreraController,
-                          focusNode: carreraFocusNode,
-                          etiqueta: 'Carrera',
-                          icono: Icons.school,
-                          validator: Validadores.carrera,
-                          validarAlEscribir: validarAlEscribir,
-                          errorServidor: erroresServidor['carrera'],
-                          onCambio: () => limpiarError('carrera'),
-                          onEnviar: (_) {
-                            cursoFocusNode.requestFocus();
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        CampoTexto(
-                          controller: cursoController,
-                          focusNode: cursoFocusNode,
-                          etiqueta: 'Curso',
-                          icono: Icons.class_,
-                          validator: Validadores.curso,
-                          validarAlEscribir: validarAlEscribir,
-                          errorServidor: erroresServidor['curso'],
-                          onCambio: () => limpiarError('curso'),
-                          accion: TextInputAction.done,
-                          onEnviar: (_) {
-                            modificarUsuario();
-                          },
-                        ),
-                      ],
-                      const SizedBox(height: 24),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: cargando ? null : modificarUsuario,
-                          icon: const Icon(
-                            Icons.save,
-                          ),
-                          label: cargando
-                              ? const SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text(
-                                  'Guardar cambios',
-                                ),
-                        ),
-                      ),
-                    ],
+        final campoTipo = DropdownButtonFormField<String>(
+          initialValue: tipoPersona,
+          decoration: const InputDecoration(
+            labelText: 'Tipo *',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(value: 'ALUMNO', child: Text('ALUMNO')),
+            DropdownMenuItem(value: 'PROFESOR', child: Text('PROFESOR')),
+            DropdownMenuItem(value: 'FUNCIONARIO', child: Text('FUNCIONARIO')),
+          ],
+          onChanged: (valor) {
+            if (valor == null) return;
+
+            setState(() {
+              tipoPersona = valor;
+
+              if (valor != 'ALUMNO') {
+                carreraController.clear();
+                cursoController.clear();
+              }
+            });
+          },
+        );
+
+        final campoCarrera = CampoTexto(
+          controller: carreraController,
+          focusNode: carreraFocusNode,
+          etiqueta: 'Carrera *',
+          validator: Validadores.carrera,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['carrera'],
+          onCambio: () => limpiarError('carrera'),
+          onEnviar: (_) {
+            cursoFocusNode.requestFocus();
+          },
+        );
+
+        final campoCurso = CampoTexto(
+          controller: cursoController,
+          focusNode: cursoFocusNode,
+          etiqueta: 'Curso *',
+          validator: Validadores.curso,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['curso'],
+          onCambio: () => limpiarError('curso'),
+          onEnviar: (_) {
+            usuarioFocusNode.requestFocus();
+          },
+        );
+
+        final campoUsuario = CampoTexto(
+          controller: usuarioController,
+          focusNode: usuarioFocusNode,
+          etiqueta: 'Usuario *',
+          validator: Validadores.usuario,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['usuario'],
+          onCambio: () => limpiarError('usuario'),
+          onEnviar: (_) {
+            emailFocusNode.requestFocus();
+          },
+        );
+
+        final campoEmail = CampoTexto(
+          controller: emailController,
+          focusNode: emailFocusNode,
+          etiqueta: 'Email *',
+          teclado: TextInputType.emailAddress,
+          validator: Validadores.email,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['email'],
+          onCambio: () => limpiarError('email'),
+          onEnviar: (_) {
+            passwordFocusNode.requestFocus();
+          },
+        );
+
+        final Widget campoPassword = esEdicion
+            ? campoBloqueado('Contraseña *')
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CampoTexto(
+                    controller: passwordController,
+                    focusNode: passwordFocusNode,
+                    etiqueta: 'Contraseña *',
+                    esPassword: true,
+                    validator: validarPassword,
+                    validarAlEscribir: validarAlEscribir,
+                    errorServidor: erroresServidor['password'],
+                    onCambio: () => limpiarError('password'),
+                    onEnviar: (_) {
+                      repetirPasswordFocusNode.requestFocus();
+                    },
                   ),
-                ),
+                  RequisitosPassword(
+                    controller: passwordController,
+                    focusNode: passwordFocusNode,
+                  ),
+                ],
+              );
+
+        final Widget campoRepetir = esEdicion
+            ? campoBloqueado('Confirmar contraseña *')
+            : CampoTexto(
+                controller: repetirPasswordController,
+                focusNode: repetirPasswordFocusNode,
+                etiqueta: 'Confirmar contraseña *',
+                esPassword: true,
+                validator: validarRepetirPassword,
+                validarAlEscribir: validarAlEscribir,
+                revalidarCuando: passwordController,
+                accion: TextInputAction.done,
+                onEnviar: (_) {
+                  guardar();
+                },
+              );
+
+        final campoRol = DropdownButtonFormField<String>(
+          initialValue: rol,
+          decoration: const InputDecoration(
+            labelText: 'Rol *',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(value: 'SOLICITANTE', child: Text('SOLICITANTE')),
+            DropdownMenuItem(
+              value: 'ADMINISTRADOR',
+              child: Text('ADMINISTRADOR'),
+            ),
+          ],
+          onChanged: esCuentaPropia
+              ? null
+              : (valor) {
+                  if (valor == null) return;
+
+                  setState(() {
+                    rol = valor;
+                  });
+                },
+        );
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1100),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  encabezado(context, amplio),
+                  const SizedBox(height: 24),
+                  Card.outlined(
+                    margin: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      side: BorderSide(color: colores.outlineVariant),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.all(amplio ? 32 : 20),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            tituloSeccion(context, 'Datos personales'),
+                            const SizedBox(height: 16),
+                            fila(ancho, campoNombre, campoTipo),
+                            if (esAlumno) ...[
+                              const SizedBox(height: 16),
+                              Container(
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: colores.outlineVariant,
+                                  ),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Información académica',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: colores.primary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    fila(ancho, campoCarrera, campoCurso),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 24),
+                            Divider(color: colores.outlineVariant),
+                            const SizedBox(height: 24),
+                            tituloSeccion(context, 'Acceso y seguridad'),
+                            const SizedBox(height: 16),
+                            fila(ancho, campoUsuario, campoEmail),
+                            const SizedBox(height: 16),
+                            fila(ancho, campoPassword, campoRepetir),
+                            if (esEdicion) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'La contraseña no se puede modificar desde aquí. Si el usuario la olvida, puede recuperarla con la opción de recuperar contraseña del inicio de sesión.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colores.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 16),
+                            fila(ancho, campoRol, campoEstado(ancho)),
+                            if (esCuentaPropia) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'Estás editando tu propia cuenta: no puedes cambiar tu rol ni tu estado.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colores.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 28),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                OutlinedButton(
+                                  onPressed:
+                                      cargando ? null : widget.alTerminar,
+                                  child: const Text('Cancelar'),
+                                ),
+                                const SizedBox(width: 12),
+                                FilledButton(
+                                  onPressed: cargando ? null : guardar,
+                                  child: cargando
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Text('Guardar'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
