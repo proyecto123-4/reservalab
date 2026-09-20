@@ -429,18 +429,43 @@ def cambiar_estado_usuario(
             detail="No puedes inactivar tu propia cuenta"
         )
 
+    if usuario.estado == datos.estado:
+        situacion = (
+            "activo"
+            if datos.estado == EstadoUsuario.ACTIVO
+            else "inactivo"
+        )
+
+        raise HTTPException(
+            status_code=400,
+            detail=f"El usuario ya se encuentra {situacion}"
+        )
+
+    # Baja logica: el usuario y su persona NO se borran, solo cambia el estado.
+    # El cambio de estado y el cierre de sus sesiones se guardan juntos.
     usuario.estado = datos.estado
 
     if datos.estado == EstadoUsuario.INACTIVO:
-        db.query(Sesion).filter(
+        sesiones_cerradas = db.query(Sesion).filter(
             Sesion.usuario_id == usuario.id
         ).delete()
+
+        print(
+            f"[BAJA LOGICA] {admin.usuario} dio de baja a {usuario.usuario}; "
+            f"sesiones cerradas: {sesiones_cerradas}"
+        )
+
+        mensaje = "Usuario dado de baja correctamente"
+    else:
+        print(f"[BAJA LOGICA] {admin.usuario} reactivo a {usuario.usuario}")
+
+        mensaje = "Usuario reactivado correctamente"
 
     db.commit()
     db.refresh(usuario)
 
     return {
-        "mensaje": "Estado del usuario actualizado correctamente",
+        "mensaje": mensaje,
         "usuario": usuario.usuario,
         "estado": usuario.estado.value
     }

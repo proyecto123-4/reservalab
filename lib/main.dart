@@ -1785,6 +1785,43 @@ class _UsuariosPageState extends State<UsuariosPage> {
     }
   }
 
+  Future<void> confirmarCambioEstado(
+    int usuarioId,
+    String nombreUsuario,
+    String estadoActual,
+  ) async {
+    final darDeBaja = estadoActual == 'ACTIVO';
+
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(darDeBaja ? 'Dar de baja al usuario' : 'Reactivar usuario'),
+        content: Text(
+          darDeBaja
+              ? '¿Deseas dar de baja a "$nombreUsuario"?\n\n'
+                  'No podrá iniciar sesión y se cerrarán sus sesiones abiertas. '
+                  'Sus datos se conservan y podrás reactivarlo cuando quieras.'
+              : '¿Deseas reactivar a "$nombreUsuario"?\n\n'
+                  'Podrá volver a iniciar sesión.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(darDeBaja ? 'Dar de baja' : 'Reactivar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmado != true || !mounted) return;
+
+    await cambiarEstado(usuarioId, estadoActual);
+  }
+
   Future<void> cambiarEstado(
     int usuarioId,
     String estadoActual,
@@ -1800,7 +1837,12 @@ class _UsuariosPageState extends State<UsuariosPage> {
       if (!mounted || !SesionUsuario.activa) return;
 
       if (respuesta.statusCode == 200) {
-        mostrarMensaje(context, 'Usuario cambiado a $nuevoEstado');
+        mostrarMensaje(
+          context,
+          nuevoEstado == 'INACTIVO'
+              ? 'Usuario dado de baja correctamente'
+              : 'Usuario reactivado correctamente',
+        );
 
         cargarUsuarios();
       } else {
@@ -1903,11 +1945,19 @@ class _UsuariosPageState extends State<UsuariosPage> {
                               final usuario = usuarios[index];
 
                               final estado = usuario['estado'] ?? 'ACTIVO';
+                              final esCuentaPropia =
+                                  usuario['usuario'] == widget.usuario;
+                              final textoEstado = estado == 'ACTIVO'
+                                  ? 'ACTIVO'
+                                  : 'INACTIVO (dado de baja)';
 
                               return Card(
                                 margin: const EdgeInsets.only(
                                   bottom: 12,
                                 ),
+                                color: estado == 'ACTIVO'
+                                    ? null
+                                    : Colors.grey.shade200,
                                 child: ListTile(
                                   leading: CircleAvatar(
                                     child: Text(
@@ -1924,7 +1974,7 @@ class _UsuariosPageState extends State<UsuariosPage> {
                                     '${usuario['nombre_completo'] ?? 'Sin nombre'}\n'
                                     'Tipo: ${usuario['tipo_persona'] ?? 'Sin tipo'}\n'
                                     'Rol: ${usuario['rol'] ?? 'Sin rol'}\n'
-                                    'Estado: $estado',
+                                    'Estado: $textoEstado',
                                   ),
                                   isThreeLine: true,
                                   trailing: Row(
@@ -1950,20 +2000,25 @@ class _UsuariosPageState extends State<UsuariosPage> {
                                         },
                                       ),
                                       IconButton(
-                                        tooltip: estado == 'ACTIVO'
-                                            ? 'Inactivar'
-                                            : 'Activar',
+                                        tooltip: esCuentaPropia
+                                            ? 'No puedes darte de baja a ti mismo'
+                                            : estado == 'ACTIVO'
+                                                ? 'Dar de baja'
+                                                : 'Reactivar',
                                         icon: Icon(
                                           estado == 'ACTIVO'
-                                              ? Icons.block
-                                              : Icons.check_circle,
+                                              ? Icons.person_off
+                                              : Icons.person_add_alt_1,
                                         ),
-                                        onPressed: () {
-                                          cambiarEstado(
-                                            usuario['id'],
-                                            estado,
-                                          );
-                                        },
+                                        onPressed: esCuentaPropia
+                                            ? null
+                                            : () {
+                                                confirmarCambioEstado(
+                                                  usuario['id'],
+                                                  usuario['usuario'],
+                                                  estado,
+                                                );
+                                              },
                                       ),
                                     ],
                                   ),
