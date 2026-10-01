@@ -7,13 +7,14 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field, field_validator
 import math
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date, time
 
 from database import engine, Base
 from models.usuario import Usuario, EstadoUsuario, RolUsuario
 from models.sesion import Sesion
 from models.persona import Persona, TipoPersona
 from models.recurso import Recurso, TipoRecurso, EstadoRecurso
+from models.reserva import Reserva, EstadoReserva
 from security import verify_password, hash_password
 from auth import (
     get_db,
@@ -223,6 +224,21 @@ class ModificarRecursoRequest(ValidacionesRecurso):
 
 class CambiarEstadoRecursoRequest(BaseModel):
     estado: EstadoRecurso
+
+
+class ValidacionesReserva(BaseModel):
+    @field_validator("motivo", check_fields=False)
+    @classmethod
+    def validar_motivo(cls, valor: str) -> str:
+        return texto_obligatorio(valor)
+
+
+class CrearReservaRequest(ValidacionesReserva):
+    recurso_id: int
+    fecha: date
+    hora_inicio: time
+    hora_fin: time
+    motivo: str = Field(max_length=500)
 
 
 RESTRICCIONES_UNICAS = {
@@ -630,6 +646,21 @@ def listar_recursos(
     return [representar_recurso(recurso) for recurso in recursos]
 
 
+@app.get("/recursos/disponibles")
+def listar_recursos_disponibles(
+    db: Session = Depends(get_db),
+    sesion: Sesion = Depends(sesion_valida)
+):
+    # A diferencia de GET /recursos (solo administradores, lista completa
+    # para mantenimiento), este endpoint lo usa cualquier usuario autenticado
+    # para elegir un recurso al solicitar una reserva: solo los disponibles.
+    recursos = db.query(Recurso).filter(
+        Recurso.estado == EstadoRecurso.DISPONIBLE
+    ).order_by(Recurso.nombre).all()
+
+    return [representar_recurso(recurso) for recurso in recursos]
+
+
 @app.put("/recursos/{recurso_id}")
 def modificar_recurso(
     recurso_id: int,
@@ -722,6 +753,97 @@ def cambiar_estado_recurso(
     return {
         "mensaje": mensaje,
         **representar_recurso(recurso)
+    }
+
+
+def representar_reserva(reserva: Reserva) -> dict:
+    return {
+        "id": reserva.id,
+        "solicitante_id": reserva.solicitante_id,
+        "recurso_id": reserva.recurso_id,
+        "recurso_nombre": reserva.recurso.nombre,
+        "recurso_codigo_inventario": reserva.recurso.codigo_inventario,
+        "fecha": reserva.fecha.isoformat(),
+        "hora_inicio": reserva.hora_inicio.strftime("%H:%M"),
+        "hora_fin": reserva.hora_fin.strftime("%H:%M"),
+        "motivo": reserva.motivo,
+        "estado": reserva.estado.value,
+        "fecha_solicitud": reserva.fecha_solicitud.isoformat() + "Z"
+    }
+
+
+@app.post("/reservas", status_code=201)
+def crear_reserva(
+    datos: CrearReservaRequest,
+    db: Session = Depends(get_db),
+    sesion: Sesion = Depends(sesion_valida)
+):
+    solicitante = sesion.usuario
+
+    recurso = db.query(Recurso).filter(
+        Recurso.id == datos.recurso_id
+    ).first()
+
+    if not recurso:
+        raise ErrorCampo("recurso_id", "El recurso seleccionado no existe")
+
+    if recurso.estado != EstadoRecurso.DISPONIBLE:
+        raise ErrorCampo(
+            "recurso_id",
+            "El recurso seleccionado no está disponible"
+        )
+
+    if datos.fecha < date.today():
+        raise ErrorCampo("fecha", "La fecha no puede ser anterior a hoy")
+
+    if datos.hora_fin <= datos.hora_inicio:
+        raise ErrorCampo(
+            "hora_fin",
+            "La hora de fin debe ser posterior a la hora de inicio"
+        )
+
+    # Solo se bloquea contra reservas ya APROBADAS del mismo recurso y
+    # fecha. Dos solicitudes PENDIENTES pueden superponerse: el
+    # administrador decide cual aprobar en el modulo "Estado de reservas"
+    # (todavia no implementado).
+    superposicion = db.query(Reserva).filter(
+        Reserva.recurso_id == datos.recurso_id,
+        Reserva.fecha == datos.fecha,
+        Reserva.estado == EstadoReserva.APROBADA,
+        Reserva.hora_inicio < datos.hora_fin,
+        Reserva.hora_fin > datos.hora_inicio
+    ).first()
+
+    if superposicion:
+        raise ErrorCampo(
+            "hora_inicio",
+            "El recurso ya tiene una reserva aprobada en ese horario"
+        )
+
+    reserva = Reserva(
+        solicitante_id=solicitante.id,
+        recurso_id=datos.recurso_id,
+        fecha=datos.fecha,
+        hora_inicio=datos.hora_inicio,
+        hora_fin=datos.hora_fin,
+        motivo=datos.motivo,
+        estado=EstadoReserva.PENDIENTE,
+        fecha_solicitud=ahora_utc()
+    )
+
+    db.add(reserva)
+    db.commit()
+    db.refresh(reserva)
+
+    print(
+        f"[RESERVA] {solicitante.usuario} solicito la reserva de "
+        f"{recurso.codigo_inventario} para el {reserva.fecha} "
+        f"{reserva.hora_inicio}-{reserva.hora_fin}"
+    )
+
+    return {
+        "mensaje": "Solicitud de reserva enviada correctamente",
+        **representar_reserva(reserva)
     }
 
 

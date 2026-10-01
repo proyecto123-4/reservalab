@@ -1161,6 +1161,7 @@ enum VistaPanel {
   recursos,
   recursoNuevo,
   recursoEditar,
+  reservaNueva,
 }
 
 class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
@@ -1173,12 +1174,23 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
 
   bool get esAdministrador => rol == 'ADMINISTRADOR';
 
+  // Vistas que solo puede abrir un administrador. El resto (inicio y
+  // reservaNueva) estan permitidas para cualquier usuario autenticado.
+  static const _vistasAdministrador = {
+    VistaPanel.usuarios,
+    VistaPanel.usuarioNuevo,
+    VistaPanel.usuarioEditar,
+    VistaPanel.recursos,
+    VistaPanel.recursoNuevo,
+    VistaPanel.recursoEditar,
+  };
+
   void abrirVista(
     VistaPanel nueva, {
     Map<String, dynamic>? usuarioEditar,
     Map<String, dynamic>? recursoEditar,
   }) {
-    if (!esAdministrador && nueva != VistaPanel.inicio) return;
+    if (!esAdministrador && _vistasAdministrador.contains(nueva)) return;
 
     setState(() {
       vista = nueva;
@@ -1198,6 +1210,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       return vista == VistaPanel.recursos ||
           vista == VistaPanel.recursoNuevo ||
           vista == VistaPanel.recursoEditar;
+    }
+
+    if (opcion.clave == 'reservaNueva') {
+      return vista == VistaPanel.reservaNueva;
     }
 
     return false;
@@ -1269,16 +1285,18 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
             ),
           ],
         ),
-        const SeccionMenu(
+        SeccionMenu(
           'Reservas',
           Icons.calendar_month,
           [
             OpcionMenu(
               icon: Icons.event_available,
-              titulo: 'Gestión de solicitud de reservas',
-              descripcion: 'Revisión y respuesta a las solicitudes de reserva.',
+              titulo: 'Solicitud de reservas',
+              descripcion: 'Registro de una nueva solicitud de reserva.',
+              clave: 'reservaNueva',
+              accion: () => abrirVista(VistaPanel.reservaNueva),
             ),
-            OpcionMenu(
+            const OpcionMenu(
               icon: Icons.pending_actions,
               titulo: 'Gestión de estado de reservas',
               descripcion:
@@ -1307,7 +1325,7 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
     }
 
     if (rol == 'SOLICITANTE') {
-      return const [
+      return [
         SeccionMenu(
           'Reservas',
           Icons.calendar_month,
@@ -1316,13 +1334,15 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               icon: Icons.add_circle_outline,
               titulo: 'Solicitar reserva',
               descripcion: 'Registro de una nueva solicitud de reserva.',
+              clave: 'reservaNueva',
+              accion: () => abrirVista(VistaPanel.reservaNueva),
             ),
-            OpcionMenu(
+            const OpcionMenu(
               icon: Icons.list_alt,
               titulo: 'Consultar mis reservas',
               descripcion: 'Consulta de tus reservas y su estado.',
             ),
-            OpcionMenu(
+            const OpcionMenu(
               icon: Icons.cancel_outlined,
               titulo: 'Cancelar mis reservas',
               descripcion: 'Cancelación de tus reservas cuando corresponda.',
@@ -1527,6 +1547,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Nuevo recurso';
       case VistaPanel.recursoEditar:
         return 'Editar recurso';
+      case VistaPanel.reservaNueva:
+        return 'Solicitud de reservas';
       case VistaPanel.inicio:
         return 'ReservaLab';
     }
@@ -1546,6 +1568,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Crear recurso';
       case VistaPanel.recursoEditar:
         return 'Modificar recurso';
+      case VistaPanel.reservaNueva:
+        return 'Nueva solicitud';
       case VistaPanel.inicio:
         return null;
     }
@@ -1960,6 +1984,11 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
           key: ValueKey('recurso-editar-${recursoEnEdicion?['id']}'),
           recurso: recursoEnEdicion,
           alTerminar: () => abrirVista(VistaPanel.recursos),
+        );
+      case VistaPanel.reservaNueva:
+        return FormularioReservaPage(
+          key: const ValueKey('reserva-nueva'),
+          alTerminar: () => abrirVista(VistaPanel.inicio),
         );
       case VistaPanel.inicio:
         return contenido(context, esEscritorio);
@@ -4702,6 +4731,584 @@ class _FormularioRecursoPageState extends State<FormularioRecursoPage> {
                                           ),
                                         )
                                       : const Text('Guardar'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class FormularioReservaPage extends StatefulWidget {
+  final VoidCallback alTerminar;
+
+  const FormularioReservaPage({
+    super.key,
+    required this.alTerminar,
+  });
+
+  @override
+  State<FormularioReservaPage> createState() => _FormularioReservaPageState();
+}
+
+class _FormularioReservaPageState extends State<FormularioReservaPage> {
+  final _formKey = GlobalKey<FormState>();
+
+  late final TextEditingController motivoController;
+  final motivoFocusNode = FocusNode();
+
+  List<dynamic> recursos = [];
+  bool cargandoRecursos = true;
+
+  int? recursoSeleccionadoId;
+  DateTime? fecha;
+  TimeOfDay? horaInicio;
+  TimeOfDay? horaFin;
+
+  bool cargando = false;
+  bool validarAlEscribir = false;
+  Map<String, String> erroresServidor = {};
+
+  @override
+  void initState() {
+    super.initState();
+
+    motivoController = TextEditingController();
+    cargarRecursos();
+  }
+
+  @override
+  void dispose() {
+    motivoController.dispose();
+    motivoFocusNode.dispose();
+    super.dispose();
+  }
+
+  String etiquetaRecurso(dynamic recurso) {
+    final nombre = recurso['nombre']?.toString() ?? '';
+    final codigo = recurso['codigo_inventario']?.toString() ?? '';
+
+    return '$nombre ($codigo)';
+  }
+
+  dynamic get recursoSeleccionado {
+    if (recursoSeleccionadoId == null) return null;
+
+    for (final recurso in recursos) {
+      if (recurso['id'] == recursoSeleccionadoId) return recurso;
+    }
+
+    return null;
+  }
+
+  Future<void> cargarRecursos() async {
+    setState(() {
+      cargandoRecursos = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.get('/recursos/disponibles');
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          recursos = decodificar(respuesta.body) as List<dynamic>;
+          cargandoRecursos = false;
+        });
+      } else {
+        setState(() {
+          cargandoRecursos = false;
+        });
+
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudieron cargar los recursos disponibles',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargandoRecursos = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  void limpiarErrorMotivo() {
+    if (erroresServidor.containsKey('motivo')) {
+      setState(() {
+        erroresServidor.remove('motivo');
+      });
+    }
+  }
+
+  String? validarMotivo(String? valor) {
+    final texto = (valor ?? '').trim();
+
+    if (texto.isEmpty) return 'Indica el motivo de la reserva.';
+    if (texto.length > 500) {
+      return 'El motivo no puede superar los 500 caracteres.';
+    }
+
+    return null;
+  }
+
+  bool horaFinPosteriorAInicio() {
+    if (horaInicio == null || horaFin == null) return true;
+
+    final minutosInicio = horaInicio!.hour * 60 + horaInicio!.minute;
+    final minutosFin = horaFin!.hour * 60 + horaFin!.minute;
+
+    return minutosFin > minutosInicio;
+  }
+
+  String _dosDigitos(int valor) => valor.toString().padLeft(2, '0');
+
+  String formatearFechaApi(DateTime valor) {
+    return '${valor.year.toString().padLeft(4, '0')}-'
+        '${_dosDigitos(valor.month)}-${_dosDigitos(valor.day)}';
+  }
+
+  String formatearFechaVisible(DateTime valor) {
+    return '${_dosDigitos(valor.day)}/${_dosDigitos(valor.month)}/${valor.year}';
+  }
+
+  String formatearHora(TimeOfDay valor) {
+    return '${_dosDigitos(valor.hour)}:${_dosDigitos(valor.minute)}';
+  }
+
+  Future<void> seleccionarFecha() async {
+    final hoy = DateTime.now();
+    final inicioHoy = DateTime(hoy.year, hoy.month, hoy.day);
+
+    final seleccionada = await showDatePicker(
+      context: context,
+      initialDate: fecha ?? inicioHoy,
+      firstDate: inicioHoy,
+      lastDate: DateTime(hoy.year + 1, hoy.month, hoy.day),
+    );
+
+    if (seleccionada == null) return;
+
+    setState(() {
+      fecha = seleccionada;
+    });
+  }
+
+  Future<void> seleccionarHora(bool esInicio) async {
+    final seleccionada = await showTimePicker(
+      context: context,
+      initialTime: (esInicio ? horaInicio : horaFin) ?? TimeOfDay.now(),
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+          child: child!,
+        );
+      },
+    );
+
+    if (seleccionada == null) return;
+
+    setState(() {
+      if (esInicio) {
+        horaInicio = seleccionada;
+      } else {
+        horaFin = seleccionada;
+      }
+    });
+  }
+
+  Future<void> guardar() async {
+    setState(() {
+      validarAlEscribir = true;
+    });
+
+    if (recursoSeleccionadoId == null) {
+      mostrarMensaje(context, 'Selecciona un recurso.');
+      return;
+    }
+
+    if (fecha == null) {
+      mostrarMensaje(context, 'Selecciona la fecha de la reserva.');
+      return;
+    }
+
+    if (horaInicio == null) {
+      mostrarMensaje(context, 'Selecciona la hora de inicio.');
+      return;
+    }
+
+    if (horaFin == null) {
+      mostrarMensaje(context, 'Selecciona la hora de fin.');
+      return;
+    }
+
+    if (!horaFinPosteriorAInicio()) {
+      mostrarMensaje(
+        context,
+        'La hora de fin debe ser posterior a la hora de inicio.',
+      );
+      return;
+    }
+
+    if (!_formKey.currentState!.validate()) {
+      motivoFocusNode.requestFocus();
+      return;
+    }
+
+    final datos = <String, dynamic>{
+      'recurso_id': recursoSeleccionadoId,
+      'fecha': formatearFechaApi(fecha!),
+      'hora_inicio': formatearHora(horaInicio!),
+      'hora_fin': formatearHora(horaFin!),
+      'motivo': motivoController.text.trim(),
+    };
+
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.post('/reservas', datos);
+
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      if (!SesionUsuario.activa) return;
+
+      final resultado = decodificar(respuesta.body);
+
+      if (respuesta.statusCode == 200 || respuesta.statusCode == 201) {
+        mostrarMensaje(context, 'Solicitud de reserva enviada correctamente');
+        widget.alTerminar();
+      } else {
+        final errores = erroresDe(resultado);
+
+        if (errores.containsKey('motivo')) {
+          setState(() {
+            erroresServidor = {'motivo': errores['motivo']!};
+          });
+
+          motivoFocusNode.requestFocus();
+        } else if (errores.isNotEmpty) {
+          mostrarMensaje(context, errores.values.first);
+        } else {
+          mostrarMensaje(
+            context,
+            mensajeDe(resultado, 'No se pudo enviar la solicitud de reserva'),
+          );
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  Widget fila(bool ancho, Widget primero, Widget segundo) {
+    if (!ancho) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          primero,
+          const SizedBox(height: 16),
+          segundo,
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: primero),
+        const SizedBox(width: 16),
+        Expanded(child: segundo),
+      ],
+    );
+  }
+
+  Widget tituloSeccion(BuildContext context, String texto) {
+    return Text(
+      texto,
+      style: TextStyle(
+        fontSize: 20,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        IconButton.filledTonal(
+          tooltip: 'Volver',
+          onPressed: widget.alTerminar,
+          icon: const Icon(Icons.arrow_back),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Solicitud de reservas',
+                style: TextStyle(
+                  fontSize: amplio ? 32 : 26,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Completa los datos para solicitar la reserva de un '
+                'laboratorio o recurso académico.',
+                style: TextStyle(
+                  fontSize: 15,
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget campoRecurso() {
+    if (cargandoRecursos) {
+      return const LinearProgressIndicator();
+    }
+
+    if (recursos.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Text(
+          'No hay recursos disponibles para reservar en este momento.',
+        ),
+      );
+    }
+
+    return DropdownButtonFormField<int>(
+      initialValue: recursoSeleccionadoId,
+      decoration: const InputDecoration(
+        labelText: 'Recurso *',
+        border: OutlineInputBorder(),
+      ),
+      items: [
+        for (final recurso in recursos)
+          DropdownMenuItem(
+            value: recurso['id'] as int,
+            child: Text(etiquetaRecurso(recurso)),
+          ),
+      ],
+      onChanged: (valor) {
+        setState(() {
+          recursoSeleccionadoId = valor;
+        });
+      },
+    );
+  }
+
+  Widget tarjetaRecurso(BuildContext context) {
+    final recurso = recursoSeleccionado;
+
+    if (recurso == null) return const SizedBox.shrink();
+
+    final colores = Theme.of(context).colorScheme;
+    final descripcion = recurso['descripcion'] as String?;
+    final ubicacion = recurso['ubicacion']?.toString() ?? '';
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(top: 16),
+      color: colores.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              recurso['tipo_recurso'] == 'LABORATORIO'
+                  ? Icons.science_outlined
+                  : Icons.inventory_2_outlined,
+              color: colores.primary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    recurso['nombre']?.toString() ?? '',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 4),
+                  Text('Ubicación: $ubicacion'),
+                  if (descripcion != null && descripcion.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(descripcion),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget campoFecha() {
+    return InkWell(
+      onTap: seleccionarFecha,
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'Fecha *',
+          border: OutlineInputBorder(),
+          suffixIcon: Icon(Icons.calendar_today_outlined),
+        ),
+        child: Text(
+          fecha == null ? 'Selecciona una fecha' : formatearFechaVisible(fecha!),
+        ),
+      ),
+    );
+  }
+
+  Widget campoHora(String etiqueta, bool esInicio) {
+    final valor = esInicio ? horaInicio : horaFin;
+
+    return InkWell(
+      onTap: () => seleccionarHora(esInicio),
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: etiqueta,
+          border: const OutlineInputBorder(),
+          suffixIcon: const Icon(Icons.access_time_outlined),
+        ),
+        child: Text(
+          valor == null ? 'Selecciona una hora' : formatearHora(valor),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final amplio = restricciones.maxWidth >= 600;
+        final ancho = restricciones.maxWidth >= 720;
+
+        final colores = Theme.of(context).colorScheme;
+
+        final campoMotivo = TextFormField(
+          controller: motivoController,
+          focusNode: motivoFocusNode,
+          maxLines: 4,
+          maxLength: 500,
+          textInputAction: TextInputAction.done,
+          autovalidateMode: (validarAlEscribir)
+              ? AutovalidateMode.onUserInteraction
+              : AutovalidateMode.disabled,
+          validator: validarMotivo,
+          forceErrorText: erroresServidor['motivo'],
+          onChanged: (_) => limpiarErrorMotivo(),
+          decoration: const InputDecoration(
+            labelText: 'Motivo de la reserva *',
+            border: OutlineInputBorder(),
+            alignLabelWithHint: true,
+          ),
+        );
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1100),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  encabezado(context, amplio),
+                  const SizedBox(height: 24),
+                  Card.outlined(
+                    margin: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      side: BorderSide(color: colores.outlineVariant),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.all(amplio ? 32 : 20),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            tituloSeccion(context, 'Datos de la reserva'),
+                            const SizedBox(height: 16),
+                            campoRecurso(),
+                            tarjetaRecurso(context),
+                            const SizedBox(height: 16),
+                            campoFecha(),
+                            const SizedBox(height: 16),
+                            fila(
+                              ancho,
+                              campoHora('Hora de inicio *', true),
+                              campoHora('Hora de fin *', false),
+                            ),
+                            const SizedBox(height: 16),
+                            campoMotivo,
+                            const SizedBox(height: 28),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                OutlinedButton(
+                                  onPressed:
+                                      cargando ? null : widget.alTerminar,
+                                  child: const Text('Cancelar'),
+                                ),
+                                const SizedBox(width: 12),
+                                FilledButton(
+                                  onPressed: cargando ? null : guardar,
+                                  child: cargando
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Text('Enviar solicitud'),
                                 ),
                               ],
                             ),
