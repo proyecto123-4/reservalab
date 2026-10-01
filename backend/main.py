@@ -241,6 +241,16 @@ class CrearReservaRequest(ValidacionesReserva):
     motivo: str = Field(max_length=500)
 
 
+class EvaluarReservaRequest(BaseModel):
+    estado: EstadoReserva
+    observacion_administrativa: str | None = Field(default=None, max_length=500)
+
+    @field_validator("observacion_administrativa")
+    @classmethod
+    def validar_observacion(cls, valor: str | None) -> str | None:
+        return texto_opcional(valor)
+
+
 RESTRICCIONES_UNICAS = {
     "usuarios_usuario_key": ("usuario", "El nombre de usuario ya existe"),
     "usuarios_email_key": ("email", "El correo electrónico ya está registrado"),
@@ -757,18 +767,31 @@ def cambiar_estado_recurso(
 
 
 def representar_reserva(reserva: Reserva) -> dict:
+    solicitante = reserva.solicitante
+    persona = solicitante.persona
+
     return {
         "id": reserva.id,
         "solicitante_id": reserva.solicitante_id,
+        "solicitante_usuario": solicitante.usuario,
+        "solicitante_nombre": persona.nombre_completo,
+        "solicitante_tipo_persona": persona.tipo_persona.value,
+        "solicitante_email": solicitante.email,
         "recurso_id": reserva.recurso_id,
         "recurso_nombre": reserva.recurso.nombre,
         "recurso_codigo_inventario": reserva.recurso.codigo_inventario,
+        "recurso_ubicacion": reserva.recurso.ubicacion,
+        "recurso_estado": reserva.recurso.estado.value,
         "fecha": reserva.fecha.isoformat(),
         "hora_inicio": reserva.hora_inicio.strftime("%H:%M"),
         "hora_fin": reserva.hora_fin.strftime("%H:%M"),
         "motivo": reserva.motivo,
         "estado": reserva.estado.value,
-        "fecha_solicitud": reserva.fecha_solicitud.isoformat() + "Z"
+        "fecha_solicitud": reserva.fecha_solicitud.isoformat() + "Z",
+        "observacion_administrativa": reserva.observacion_administrativa,
+        "responsable_usuario": (
+            reserva.responsable.usuario if reserva.responsable else None
+        )
     }
 
 
@@ -793,8 +816,18 @@ def crear_reserva(
             "El recurso seleccionado no está disponible"
         )
 
-    if datos.fecha < date.today():
+    ahora = datetime.now()
+
+    if datos.fecha < ahora.date():
         raise ErrorCampo("fecha", "La fecha no puede ser anterior a hoy")
+
+    # Si la reserva es para hoy, la hora de inicio tampoco puede ser una
+    # hora que ya paso.
+    if datos.fecha == ahora.date() and datos.hora_inicio < ahora.time():
+        raise ErrorCampo(
+            "hora_inicio",
+            "La hora de inicio no puede ser anterior a la hora actual"
+        )
 
     if datos.hora_fin <= datos.hora_inicio:
         raise ErrorCampo(
@@ -804,8 +837,8 @@ def crear_reserva(
 
     # Solo se bloquea contra reservas ya APROBADAS del mismo recurso y
     # fecha. Dos solicitudes PENDIENTES pueden superponerse: el
-    # administrador decide cual aprobar en el modulo "Estado de reservas"
-    # (todavia no implementado).
+    # administrador decide cual aprobar en "Estado de reservas", que
+    # vuelve a chequear la superposicion al momento de aprobar.
     superposicion = db.query(Reserva).filter(
         Reserva.recurso_id == datos.recurso_id,
         Reserva.fecha == datos.fecha,
@@ -843,6 +876,99 @@ def crear_reserva(
 
     return {
         "mensaje": "Solicitud de reserva enviada correctamente",
+        **representar_reserva(reserva)
+    }
+
+
+@app.get("/reservas")
+def listar_reservas(
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    reservas = db.query(Reserva).order_by(Reserva.id).all()
+
+    return [representar_reserva(reserva) for reserva in reservas]
+
+
+@app.patch("/reservas/{reserva_id}/estado")
+def evaluar_reserva(
+    reserva_id: int,
+    datos: EvaluarReservaRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    reserva = db.query(Reserva).filter(
+        Reserva.id == reserva_id
+    ).first()
+
+    if not reserva:
+        raise HTTPException(
+            status_code=404,
+            detail="Reserva no encontrada"
+        )
+
+    if reserva.estado != EstadoReserva.PENDIENTE:
+        raise HTTPException(
+            status_code=400,
+            detail="Esta solicitud ya fue evaluada anteriormente"
+        )
+
+    if datos.estado not in (EstadoReserva.APROBADA, EstadoReserva.RECHAZADA):
+        raise HTTPException(
+            status_code=400,
+            detail="El estado de la evaluación debe ser APROBADA o RECHAZADA"
+        )
+
+    if (
+        datos.estado == EstadoReserva.RECHAZADA
+        and not datos.observacion_administrativa
+    ):
+        raise ErrorCampo(
+            "observacion_administrativa",
+            "Indica el motivo del rechazo"
+        )
+
+    if datos.estado == EstadoReserva.APROBADA:
+        # Vuelve a chequear la superposicion: puede haber otra solicitud
+        # que se aprobo despues de que esta se creo.
+        superposicion = db.query(Reserva).filter(
+            Reserva.id != reserva.id,
+            Reserva.recurso_id == reserva.recurso_id,
+            Reserva.fecha == reserva.fecha,
+            Reserva.estado == EstadoReserva.APROBADA,
+            Reserva.hora_inicio < reserva.hora_fin,
+            Reserva.hora_fin > reserva.hora_inicio
+        ).first()
+
+        if superposicion:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No se puede aprobar: el recurso ya tiene otra reserva "
+                    "aprobada que se superpone con este horario."
+                )
+            )
+
+    reserva.estado = datos.estado
+    reserva.observacion_administrativa = datos.observacion_administrativa
+    reserva.responsable_id = admin.id
+
+    db.commit()
+    db.refresh(reserva)
+
+    print(
+        f"[RESERVA] {admin.usuario} {datos.estado.value.lower()} la "
+        f"reserva #{reserva.id} ({reserva.recurso.codigo_inventario})"
+    )
+
+    mensaje = (
+        "Solicitud aprobada correctamente"
+        if datos.estado == EstadoReserva.APROBADA
+        else "Solicitud rechazada correctamente"
+    )
+
+    return {
+        "mensaje": mensaje,
         **representar_reserva(reserva)
     }
 

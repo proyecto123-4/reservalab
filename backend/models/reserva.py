@@ -61,6 +61,10 @@ class Reserva(Base):
         nullable=True
     )
 
+    # Comentario del administrador al aprobar o rechazar (obligatorio al
+    # rechazar, opcional al aprobar). Queda NULL mientras este PENDIENTE.
+    observacion_administrativa = Column(String(500), nullable=True)
+
     solicitante = relationship("Usuario", foreign_keys=[solicitante_id])
     responsable = relationship("Usuario", foreign_keys=[responsable_id])
     recurso = relationship("Recurso")

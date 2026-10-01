@@ -172,6 +172,16 @@ void enfocarPrimerError(List<(FocusNode, String? Function())> campos) {
   }
 }
 
+// Convierte una fecha en formato ISO ('AAAA-MM-DD', como la devuelve el
+// backend) a formato visible ('DD/MM/AAAA').
+String formatearFechaIso(String iso) {
+  final partes = iso.split('-');
+
+  if (partes.length != 3) return iso;
+
+  return '${partes[2]}/${partes[1]}/${partes[0]}';
+}
+
 class CampoTexto extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -1162,6 +1172,7 @@ enum VistaPanel {
   recursoNuevo,
   recursoEditar,
   reservaNueva,
+  estadoReservas,
 }
 
 class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
@@ -1183,6 +1194,7 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
     VistaPanel.recursos,
     VistaPanel.recursoNuevo,
     VistaPanel.recursoEditar,
+    VistaPanel.estadoReservas,
   };
 
   void abrirVista(
@@ -1214,6 +1226,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
 
     if (opcion.clave == 'reservaNueva') {
       return vista == VistaPanel.reservaNueva;
+    }
+
+    if (opcion.clave == 'estadoReservas') {
+      return vista == VistaPanel.estadoReservas;
     }
 
     return false;
@@ -1296,11 +1312,13 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               clave: 'reservaNueva',
               accion: () => abrirVista(VistaPanel.reservaNueva),
             ),
-            const OpcionMenu(
+            OpcionMenu(
               icon: Icons.pending_actions,
-              titulo: 'Gestión de estado de reservas',
+              titulo: 'Estado de reservas',
               descripcion:
-                  'Reservas pendientes, aprobadas, rechazadas, canceladas y finalizadas.',
+                  'Revisión y aprobación o rechazo de solicitudes de reserva.',
+              clave: 'estadoReservas',
+              accion: () => abrirVista(VistaPanel.estadoReservas),
             ),
           ],
         ),
@@ -1549,6 +1567,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Editar recurso';
       case VistaPanel.reservaNueva:
         return 'Solicitud de reservas';
+      case VistaPanel.estadoReservas:
+        return 'Estado de reservas';
       case VistaPanel.inicio:
         return 'ReservaLab';
     }
@@ -1570,6 +1590,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Modificar recurso';
       case VistaPanel.reservaNueva:
         return 'Nueva solicitud';
+      case VistaPanel.estadoReservas:
+        return 'ReservaLab';
       case VistaPanel.inicio:
         return null;
     }
@@ -1989,6 +2011,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return FormularioReservaPage(
           key: const ValueKey('reserva-nueva'),
           alTerminar: () => abrirVista(VistaPanel.inicio),
+        );
+      case VistaPanel.estadoReservas:
+        return const GestionEstadoReservasPage(
+          key: ValueKey('estado-reservas'),
         );
       case VistaPanel.inicio:
         return contenido(context, esEscritorio);
@@ -4878,6 +4904,24 @@ class _FormularioReservaPageState extends State<FormularioReservaPage> {
     return minutosFin > minutosInicio;
   }
 
+  // Si la fecha elegida es hoy, la hora de inicio no puede ser una hora
+  // que ya paso.
+  bool horaInicioYaPaso() {
+    if (fecha == null || horaInicio == null) return false;
+
+    final ahora = DateTime.now();
+    final esHoy = fecha!.year == ahora.year &&
+        fecha!.month == ahora.month &&
+        fecha!.day == ahora.day;
+
+    if (!esHoy) return false;
+
+    final minutosAhora = ahora.hour * 60 + ahora.minute;
+    final minutosInicio = horaInicio!.hour * 60 + horaInicio!.minute;
+
+    return minutosInicio < minutosAhora;
+  }
+
   String _dosDigitos(int valor) => valor.toString().padLeft(2, '0');
 
   String formatearFechaApi(DateTime valor) {
@@ -4956,6 +5000,14 @@ class _FormularioReservaPageState extends State<FormularioReservaPage> {
 
     if (horaFin == null) {
       mostrarMensaje(context, 'Selecciona la hora de fin.');
+      return;
+    }
+
+    if (horaInicioYaPaso()) {
+      mostrarMensaje(
+        context,
+        'La hora de inicio no puede ser anterior a la hora actual.',
+      );
       return;
     }
 
@@ -5323,6 +5375,915 @@ class _FormularioReservaPageState extends State<FormularioReservaPage> {
           ),
         );
       },
+    );
+  }
+}
+
+class GestionEstadoReservasPage extends StatefulWidget {
+  const GestionEstadoReservasPage({super.key});
+
+  @override
+  State<GestionEstadoReservasPage> createState() =>
+      _GestionEstadoReservasPageState();
+}
+
+class _GestionEstadoReservasPageState
+    extends State<GestionEstadoReservasPage> {
+  static const TextStyle estiloEncabezado = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  static const Map<String, (Color, Color)> _coloresEstado = {
+    'PENDIENTE': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
+    'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
+    'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
+    'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
+    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+  };
+
+  final busquedaController = TextEditingController();
+
+  List<dynamic> reservas = [];
+  bool cargando = true;
+  String busqueda = '';
+  String filtroEstado = 'TODAS';
+
+  @override
+  void initState() {
+    super.initState();
+    cargarReservas();
+  }
+
+  @override
+  void dispose() {
+    busquedaController.dispose();
+    super.dispose();
+  }
+
+  Future<void> cargarReservas() async {
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.get('/reservas');
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          reservas = decodificar(respuesta.body) as List<dynamic>;
+          cargando = false;
+        });
+      } else {
+        setState(() {
+          cargando = false;
+        });
+
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudieron cargar las reservas',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  int contar(String estado) {
+    if (estado == 'TODAS') return reservas.length;
+
+    return reservas.where((reserva) => reserva['estado'] == estado).length;
+  }
+
+  List<dynamic> get reservasFiltradas {
+    final texto = busqueda.trim().toLowerCase();
+
+    return reservas.where((reserva) {
+      if (filtroEstado != 'TODAS' && reserva['estado'] != filtroEstado) {
+        return false;
+      }
+
+      if (texto.isEmpty) return true;
+
+      final campos = [
+        reserva['recurso_nombre'],
+        reserva['recurso_codigo_inventario'],
+      ];
+
+      return campos.any(
+        (campo) => (campo ?? '').toString().toLowerCase().contains(texto),
+      );
+    }).toList();
+  }
+
+  Future<void> abrirEvaluar(Map<String, dynamic> reserva) async {
+    final resultado = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => EvaluarReservaDialog(reserva: reserva),
+    );
+
+    if (resultado == true) {
+      cargarReservas();
+    }
+  }
+
+  void abrirDetalles(Map<String, dynamic> reserva) {
+    showDialog(
+      context: context,
+      builder: (context) => DetalleReservaDialog(reserva: reserva),
+    );
+  }
+
+  Widget chipEstadoReserva(String estado) {
+    final (fondo, texto) =
+        _coloresEstado[estado] ?? (const Color(0xFFE7E7E7), const Color(0xFF555555));
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: fondo,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        estado,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
+          color: texto,
+        ),
+      ),
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Estado de reservas',
+          style: TextStyle(
+            fontSize: amplio ? 34 : 26,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+        if (amplio) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Seguimiento y control de las solicitudes de reserva de '
+            'laboratorios y recursos académicos.',
+            style: TextStyle(fontSize: 15, color: colores.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget barraBusqueda(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: TextField(
+          controller: busquedaController,
+          onChanged: (valor) {
+            setState(() {
+              busqueda = valor;
+            });
+          },
+          decoration: InputDecoration(
+            hintText: 'Buscar por recurso o código...',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: busqueda.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Limpiar búsqueda',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      busquedaController.clear();
+
+                      setState(() {
+                        busqueda = '';
+                      });
+                    },
+                  ),
+            filled: true,
+            fillColor: colores.surfaceContainerHighest,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(30),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget filtros(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        ChoiceChip(
+          label: Text('Todas ${contar('TODAS')}'),
+          selected: filtroEstado == 'TODAS',
+          onSelected: (_) => setState(() => filtroEstado = 'TODAS'),
+        ),
+        ChoiceChip(
+          label: Text('Pendientes ${contar('PENDIENTE')}'),
+          selected: filtroEstado == 'PENDIENTE',
+          onSelected: (_) => setState(() => filtroEstado = 'PENDIENTE'),
+        ),
+        ChoiceChip(
+          label: Text('Aprobadas ${contar('APROBADA')}'),
+          selected: filtroEstado == 'APROBADA',
+          onSelected: (_) => setState(() => filtroEstado = 'APROBADA'),
+        ),
+        ChoiceChip(
+          label: Text('Rechazadas ${contar('RECHAZADA')}'),
+          selected: filtroEstado == 'RECHAZADA',
+          onSelected: (_) => setState(() => filtroEstado = 'RECHAZADA'),
+        ),
+      ],
+    );
+  }
+
+  Widget celdaEncabezado(String texto, int flex) {
+    return Expanded(
+      flex: flex,
+      child: Text(texto, style: estiloEncabezado),
+    );
+  }
+
+  Widget botonAccion(Map<String, dynamic> reserva) {
+    final pendiente = reserva['estado'] == 'PENDIENTE';
+
+    if (pendiente) {
+      return FilledButton(
+        onPressed: () => abrirEvaluar(Map<String, dynamic>.from(reserva)),
+        child: const Text('Evaluar'),
+      );
+    }
+
+    return OutlinedButton(
+      onPressed: () => abrirDetalles(Map<String, dynamic>.from(reserva)),
+      child: const Text('Detalles'),
+    );
+  }
+
+  Widget filaTabla(BuildContext context, Map<String, dynamic> reserva) {
+    final colores = Theme.of(context).colorScheme;
+    final estado = (reserva['estado'] ?? '').toString();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  (reserva['solicitante_nombre'] ?? '').toString(),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  (reserva['solicitante_tipo_persona'] ?? '').toString(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '[${reserva['recurso_codigo_inventario']}] '
+                  '${reserva['recurso_nombre']}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  (reserva['recurso_ubicacion'] ?? '').toString(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colores.onSurfaceVariant,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(formatearFechaIso((reserva['fecha'] ?? '').toString())),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text('${reserva['hora_inicio']} - ${reserva['hora_fin']}'),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              (reserva['motivo'] ?? '').toString(),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipEstadoReserva(estado),
+            ),
+          ),
+          SizedBox(
+            width: 110,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: botonAccion(reserva),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget tabla(BuildContext context, List<dynamic> lista) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Container(
+            color: colores.surfaceContainerHigh,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: Row(
+              children: [
+                celdaEncabezado('Solicitante', 3),
+                celdaEncabezado('Recurso y ubicación', 3),
+                celdaEncabezado('Fecha', 2),
+                celdaEncabezado('Horario', 2),
+                celdaEncabezado('Motivo', 3),
+                celdaEncabezado('Estado', 2),
+                const SizedBox(
+                  width: 110,
+                  child: Text(
+                    'Acción',
+                    textAlign: TextAlign.right,
+                    style: estiloEncabezado,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (final reserva in lista) ...[
+            Divider(height: 1, color: colores.outlineVariant),
+            filaTabla(context, reserva),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget tarjetaReserva(BuildContext context, Map<String, dynamic> reserva) {
+    final colores = Theme.of(context).colorScheme;
+    final estado = (reserva['estado'] ?? '').toString();
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (reserva['solicitante_nombre'] ?? '').toString(),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
+                        ),
+                      ),
+                      Text(
+                        (reserva['solicitante_tipo_persona'] ?? '').toString(),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colores.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                chipEstadoReserva(estado),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '[${reserva['recurso_codigo_inventario']}] '
+              '${reserva['recurso_nombre']}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            Text(
+              (reserva['recurso_ubicacion'] ?? '').toString(),
+              style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.calendar_today_outlined,
+                  size: 14,
+                  color: colores.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text(formatearFechaIso((reserva['fecha'] ?? '').toString())),
+                const SizedBox(width: 12),
+                Icon(
+                  Icons.access_time_outlined,
+                  size: 14,
+                  color: colores.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text('${reserva['hora_inicio']} - ${reserva['hora_fin']}'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              (reserva['motivo'] ?? '').toString(),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            Divider(height: 1, color: colores.outlineVariant),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: botonAccion(reserva),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget cuerpoLista(BuildContext context, bool esTabla) {
+    if (cargando) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final lista = reservasFiltradas;
+
+    if (lista.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: Text(
+            reservas.isEmpty
+                ? 'No hay solicitudes de reserva registradas'
+                : 'No se encontraron solicitudes para los filtros aplicados',
+          ),
+        ),
+      );
+    }
+
+    if (esTabla) return tabla(context, lista);
+
+    return Column(
+      children: [
+        for (final reserva in lista) tarjetaReserva(context, reserva),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final ancho = restricciones.maxWidth;
+        final amplio = ancho >= 600;
+        final esTabla = ancho >= 1000;
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              encabezado(context, amplio),
+              SizedBox(height: amplio ? 24 : 16),
+              barraBusqueda(context),
+              const SizedBox(height: 16),
+              filtros(context),
+              const SizedBox(height: 20),
+              cuerpoLista(context, esTabla),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class EvaluarReservaDialog extends StatefulWidget {
+  final Map<String, dynamic> reserva;
+
+  const EvaluarReservaDialog({
+    super.key,
+    required this.reserva,
+  });
+
+  @override
+  State<EvaluarReservaDialog> createState() => _EvaluarReservaDialogState();
+}
+
+class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
+  final observacionController = TextEditingController();
+
+  bool cargando = false;
+  String? errorObservacion;
+
+  static const TextStyle estiloSeccion = TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  @override
+  void dispose() {
+    observacionController.dispose();
+    super.dispose();
+  }
+
+  Future<void> resolver(String estado) async {
+    if (estado == 'RECHAZADA' && observacionController.text.trim().isEmpty) {
+      setState(() {
+        errorObservacion = 'Indica el motivo del rechazo.';
+      });
+      return;
+    }
+
+    setState(() {
+      cargando = true;
+      errorObservacion = null;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.patch(
+        '/reservas/${widget.reserva['id']}/estado',
+        {
+          'estado': estado,
+          'observacion_administrativa':
+              observacionController.text.trim().isEmpty
+              ? null
+              : observacionController.text.trim(),
+        },
+      );
+
+      if (!mounted) return;
+
+      if (!SesionUsuario.activa) return;
+
+      final resultado = decodificar(respuesta.body);
+
+      if (respuesta.statusCode == 200) {
+        mostrarMensaje(
+          context,
+          estado == 'APROBADA'
+              ? 'Solicitud aprobada correctamente'
+              : 'Solicitud rechazada correctamente',
+        );
+
+        Navigator.pop(context, true);
+      } else {
+        setState(() {
+          cargando = false;
+        });
+
+        final errores = erroresDe(resultado);
+
+        if (errores.containsKey('observacion_administrativa')) {
+          setState(() {
+            errorObservacion = errores['observacion_administrativa'];
+          });
+        } else {
+          mostrarMensaje(
+            context,
+            mensajeDe(resultado, 'No se pudo procesar la solicitud'),
+          );
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reserva = widget.reserva;
+    final colores = Theme.of(context).colorScheme;
+    final recursoDisponible = reserva['recurso_estado'] == 'DISPONIBLE';
+
+    // canPop: false bloquea cualquier intento de cerrar el dialogo que no
+    // sea a traves de los 3 botones (clic afuera, tecla Esc, boton
+    // "atras" en movil): esos botones son los unicos que llaman a
+    // Navigator.pop.
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+      title: const Text('Evaluar solicitud de reserva'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Revisión técnica y decisión administrativa para la '
+                'asignación del recurso.',
+                style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+              ),
+              const SizedBox(height: 16),
+              const Text('DATOS DEL SOLICITANTE', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '${reserva['solicitante_nombre']} '
+                '(${reserva['solicitante_tipo_persona']})',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text((reserva['solicitante_email'] ?? '').toString()),
+              const SizedBox(height: 16),
+              const Text('RECURSO SOLICITADO', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '[${reserva['recurso_codigo_inventario']}] '
+                '${reserva['recurso_nombre']}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text((reserva['recurso_ubicacion'] ?? '').toString()),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Icon(
+                    recursoDisponible
+                        ? Icons.check_circle
+                        : Icons.warning_amber,
+                    size: 16,
+                    color: recursoDisponible ? Colors.green : colores.error,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      recursoDisponible
+                          ? 'Disponibilidad técnica confirmada'
+                          : 'El recurso ya no está disponible',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: recursoDisponible
+                            ? Colors.green[700]
+                            : colores.error,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Text('PERÍODO DE USO PROGRAMADO', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '${formatearFechaIso((reserva['fecha'] ?? '').toString())} • '
+                '${reserva['hora_inicio']} a ${reserva['hora_fin']}',
+              ),
+              const SizedBox(height: 16),
+              const Text('MOTIVO DE LA SOLICITUD', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '"${reserva['motivo']}"',
+                style: const TextStyle(fontStyle: FontStyle.italic),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: observacionController,
+                maxLines: 3,
+                maxLength: 500,
+                enabled: !cargando,
+                decoration: InputDecoration(
+                  labelText: 'Observación administrativa / Motivo de decisión',
+                  helperText: 'Obligatoria solo si rechazás la solicitud.',
+                  border: const OutlineInputBorder(),
+                  errorText: errorObservacion,
+                ),
+                onChanged: (_) {
+                  if (errorObservacion != null) {
+                    setState(() {
+                      errorObservacion = null;
+                    });
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: cargando ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancelar / Cerrar'),
+        ),
+        OutlinedButton(
+          onPressed: cargando ? null : () => resolver('RECHAZADA'),
+          style: OutlinedButton.styleFrom(foregroundColor: colores.error),
+          child: const Text('Rechazar'),
+        ),
+        FilledButton(
+          onPressed: cargando ? null : () => resolver('APROBADA'),
+          child: cargando
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Aprobar solicitud'),
+        ),
+      ],
+      ),
+    );
+  }
+}
+
+class DetalleReservaDialog extends StatelessWidget {
+  final Map<String, dynamic> reserva;
+
+  const DetalleReservaDialog({
+    super.key,
+    required this.reserva,
+  });
+
+  static const TextStyle estiloSeccion = TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+    final estado = (reserva['estado'] ?? '').toString();
+    final observacion = reserva['observacion_administrativa'] as String?;
+
+    return AlertDialog(
+      title: const Text('Detalle de la reserva'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('DATOS DEL SOLICITANTE', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '${reserva['solicitante_nombre']} '
+                '(${reserva['solicitante_tipo_persona']})',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text((reserva['solicitante_email'] ?? '').toString()),
+              const SizedBox(height: 16),
+              const Text('RECURSO SOLICITADO', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '[${reserva['recurso_codigo_inventario']}] '
+                '${reserva['recurso_nombre']}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text((reserva['recurso_ubicacion'] ?? '').toString()),
+              const SizedBox(height: 16),
+              const Text('PERÍODO DE USO PROGRAMADO', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '${formatearFechaIso((reserva['fecha'] ?? '').toString())} • '
+                '${reserva['hora_inicio']} a ${reserva['hora_fin']}',
+              ),
+              const SizedBox(height: 16),
+              const Text('MOTIVO DE LA SOLICITUD', style: estiloSeccion),
+              const SizedBox(height: 4),
+              Text(
+                '"${reserva['motivo']}"',
+                style: const TextStyle(fontStyle: FontStyle.italic),
+              ),
+              const SizedBox(height: 16),
+              const Text('ESTADO', style: estiloSeccion),
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: colores.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  estado,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+              ),
+              if (observacion != null && observacion.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colores.errorContainer.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        estado == 'RECHAZADA'
+                            ? 'Motivo de rechazo:'
+                            : 'Observación administrativa:',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(observacion),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cerrar'),
+        ),
+      ],
     );
   }
 }
