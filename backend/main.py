@@ -13,6 +13,7 @@ from database import engine, Base
 from models.usuario import Usuario, EstadoUsuario, RolUsuario
 from models.sesion import Sesion
 from models.persona import Persona, TipoPersona
+from models.recurso import Recurso, TipoRecurso, EstadoRecurso
 from security import verify_password, hash_password
 from auth import (
     get_db,
@@ -187,9 +188,50 @@ class RestablecerPasswordRequest(BaseModel):
         return validar_password(valor)
 
 
+class ValidacionesRecurso(BaseModel):
+    @field_validator(
+        "codigo_inventario", "nombre", "ubicacion", check_fields=False
+    )
+    @classmethod
+    def validar_texto_obligatorio(cls, valor: str) -> str:
+        return texto_obligatorio(valor)
+
+    @field_validator("descripcion", check_fields=False)
+    @classmethod
+    def validar_texto_opcional(cls, valor: str | None) -> str | None:
+        return texto_opcional(valor)
+
+
+class CrearRecursoRequest(ValidacionesRecurso):
+    codigo_inventario: str = Field(max_length=50)
+    nombre: str = Field(max_length=150)
+    tipo_recurso: TipoRecurso
+    ubicacion: str = Field(max_length=150)
+    descripcion: str | None = Field(default=None, max_length=500)
+    estado: EstadoRecurso = EstadoRecurso.DISPONIBLE
+
+
+class ModificarRecursoRequest(ValidacionesRecurso):
+    # El codigo_inventario NO se modifica aqui: identifica al bien
+    # fisico y queda fijo luego de crear el recurso.
+    nombre: str = Field(max_length=150)
+    tipo_recurso: TipoRecurso
+    ubicacion: str = Field(max_length=150)
+    descripcion: str | None = Field(default=None, max_length=500)
+    estado: EstadoRecurso
+
+
+class CambiarEstadoRecursoRequest(BaseModel):
+    estado: EstadoRecurso
+
+
 RESTRICCIONES_UNICAS = {
     "usuarios_usuario_key": ("usuario", "El nombre de usuario ya existe"),
     "usuarios_email_key": ("email", "El correo electrónico ya está registrado"),
+    "recursos_inventario_key": (
+        "codigo_inventario",
+        "El código de inventario ya existe"
+    ),
 }
 
 
@@ -523,6 +565,163 @@ def cambiar_estado_usuario(
         "mensaje": mensaje,
         "usuario": usuario.usuario,
         "estado": usuario.estado.value
+    }
+
+
+def representar_recurso(recurso: Recurso) -> dict:
+    return {
+        "id": recurso.id,
+        "codigo_inventario": recurso.codigo_inventario,
+        "nombre": recurso.nombre,
+        "tipo_recurso": recurso.tipo_recurso.value,
+        "ubicacion": recurso.ubicacion,
+        "descripcion": recurso.descripcion,
+        "estado": recurso.estado.value
+    }
+
+
+@app.post("/recursos", status_code=201)
+def crear_recurso(
+    datos: CrearRecursoRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    codigo_existente = db.query(Recurso).filter(
+        Recurso.codigo_inventario == datos.codigo_inventario
+    ).first()
+
+    if codigo_existente:
+        raise ErrorCampo(
+            "codigo_inventario",
+            "El código de inventario ya existe"
+        )
+
+    recurso = Recurso(
+        codigo_inventario=datos.codigo_inventario,
+        nombre=datos.nombre,
+        tipo_recurso=datos.tipo_recurso,
+        ubicacion=datos.ubicacion,
+        descripcion=datos.descripcion,
+        estado=datos.estado
+    )
+
+    db.add(recurso)
+    db.commit()
+    db.refresh(recurso)
+
+    print(
+        f"[RECURSO] {admin.usuario} registro el recurso "
+        f"{recurso.codigo_inventario} ({recurso.nombre})"
+    )
+
+    return {
+        "mensaje": "Recurso registrado correctamente",
+        **representar_recurso(recurso)
+    }
+
+
+@app.get("/recursos")
+def listar_recursos(
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    recursos = db.query(Recurso).order_by(Recurso.id).all()
+
+    return [representar_recurso(recurso) for recurso in recursos]
+
+
+@app.put("/recursos/{recurso_id}")
+def modificar_recurso(
+    recurso_id: int,
+    datos: ModificarRecursoRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    recurso = db.query(Recurso).filter(
+        Recurso.id == recurso_id
+    ).first()
+
+    if not recurso:
+        raise HTTPException(
+            status_code=404,
+            detail="Recurso no encontrado"
+        )
+
+    recurso.nombre = datos.nombre
+    recurso.tipo_recurso = datos.tipo_recurso
+    recurso.ubicacion = datos.ubicacion
+    recurso.descripcion = datos.descripcion
+
+    if datos.estado != recurso.estado:
+        print(
+            f"[RECURSO] {admin.usuario} cambio el estado de "
+            f"{recurso.codigo_inventario}: "
+            f"{recurso.estado.value} -> {datos.estado.value}"
+        )
+
+    recurso.estado = datos.estado
+
+    db.commit()
+    db.refresh(recurso)
+
+    return {
+        "mensaje": "Recurso modificado correctamente",
+        **representar_recurso(recurso)
+    }
+
+
+@app.patch("/recursos/{recurso_id}/estado")
+def cambiar_estado_recurso(
+    recurso_id: int,
+    datos: CambiarEstadoRecursoRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    recurso = db.query(Recurso).filter(
+        Recurso.id == recurso_id
+    ).first()
+
+    if not recurso:
+        raise HTTPException(
+            status_code=404,
+            detail="Recurso no encontrado"
+        )
+
+    if recurso.estado == datos.estado:
+        situacion = (
+            "disponible"
+            if datos.estado == EstadoRecurso.DISPONIBLE
+            else "no disponible"
+        )
+
+        raise HTTPException(
+            status_code=400,
+            detail=f"El recurso ya se encuentra {situacion}"
+        )
+
+    # Baja logica: el recurso no se borra, solo cambia su estado. Asi
+    # conserva el historial de reservas que se le asocien mas adelante.
+    recurso.estado = datos.estado
+
+    if datos.estado == EstadoRecurso.NO_DISPONIBLE:
+        print(
+            f"[BAJA LOGICA] {admin.usuario} dio de baja el recurso "
+            f"{recurso.codigo_inventario}"
+        )
+        mensaje = "Recurso dado de baja correctamente"
+    else:
+        print(
+            f"[BAJA LOGICA] {admin.usuario} reactivo el recurso "
+            f"{recurso.codigo_inventario}"
+        )
+        mensaje = "Recurso reactivado correctamente"
+
+    db.commit()
+    db.refresh(recurso)
+
+    return {
+        "mensaje": mensaje,
+        **representar_recurso(recurso)
     }
 
 

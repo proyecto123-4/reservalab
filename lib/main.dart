@@ -1153,28 +1153,52 @@ class PanelPrincipalPage extends StatefulWidget {
   State<PanelPrincipalPage> createState() => _PanelPrincipalPageState();
 }
 
-enum VistaPanel { inicio, usuarios, usuarioNuevo, usuarioEditar }
+enum VistaPanel {
+  inicio,
+  usuarios,
+  usuarioNuevo,
+  usuarioEditar,
+  recursos,
+  recursoNuevo,
+  recursoEditar,
+}
 
 class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
   VistaPanel vista = VistaPanel.inicio;
   Map<String, dynamic>? usuarioEnEdicion;
+  Map<String, dynamic>? recursoEnEdicion;
 
   String get usuario => widget.usuario;
   String get rol => widget.rol;
 
   bool get esAdministrador => rol == 'ADMINISTRADOR';
 
-  void abrirVista(VistaPanel nueva, {Map<String, dynamic>? usuarioEditar}) {
+  void abrirVista(
+    VistaPanel nueva, {
+    Map<String, dynamic>? usuarioEditar,
+    Map<String, dynamic>? recursoEditar,
+  }) {
     if (!esAdministrador && nueva != VistaPanel.inicio) return;
 
     setState(() {
       vista = nueva;
       usuarioEnEdicion = usuarioEditar;
+      recursoEnEdicion = recursoEditar;
     });
   }
 
   bool estaSeleccionada(OpcionMenu opcion) {
-    if (opcion.clave == 'usuarios') return vista != VistaPanel.inicio;
+    if (opcion.clave == 'usuarios') {
+      return vista == VistaPanel.usuarios ||
+          vista == VistaPanel.usuarioNuevo ||
+          vista == VistaPanel.usuarioEditar;
+    }
+
+    if (opcion.clave == 'recursos') {
+      return vista == VistaPanel.recursos ||
+          vista == VistaPanel.recursoNuevo ||
+          vista == VistaPanel.recursoEditar;
+    }
 
     return false;
   }
@@ -1235,11 +1259,13 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               clave: 'usuarios',
               accion: () => abrirVista(VistaPanel.usuarios),
             ),
-            const OpcionMenu(
+            OpcionMenu(
               icon: Icons.inventory_2,
               titulo: 'Mantenimiento de recursos',
               descripcion:
                   'Administración de laboratorios y recursos académicos.',
+              clave: 'recursos',
+              accion: () => abrirVista(VistaPanel.recursos),
             ),
           ],
         ),
@@ -1495,6 +1521,12 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Nuevo usuario';
       case VistaPanel.usuarioEditar:
         return 'Editar usuario';
+      case VistaPanel.recursos:
+        return 'Recursos';
+      case VistaPanel.recursoNuevo:
+        return 'Nuevo recurso';
+      case VistaPanel.recursoEditar:
+        return 'Editar recurso';
       case VistaPanel.inicio:
         return 'ReservaLab';
     }
@@ -1508,6 +1540,12 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Crear perfil';
       case VistaPanel.usuarioEditar:
         return 'Modificar perfil';
+      case VistaPanel.recursos:
+        return 'ReservaLab';
+      case VistaPanel.recursoNuevo:
+        return 'Crear recurso';
+      case VistaPanel.recursoEditar:
+        return 'Modificar recurso';
       case VistaPanel.inicio:
         return null;
     }
@@ -1902,6 +1940,26 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
           usuario: usuarioEnEdicion,
           usuarioActual: usuario,
           alTerminar: () => abrirVista(VistaPanel.usuarios),
+        );
+      case VistaPanel.recursos:
+        return RecursosPage(
+          key: const ValueKey('recursos'),
+          alNuevo: () => abrirVista(VistaPanel.recursoNuevo),
+          alEditar: (datos) => abrirVista(
+            VistaPanel.recursoEditar,
+            recursoEditar: datos,
+          ),
+        );
+      case VistaPanel.recursoNuevo:
+        return FormularioRecursoPage(
+          key: const ValueKey('recurso-nuevo'),
+          alTerminar: () => abrirVista(VistaPanel.recursos),
+        );
+      case VistaPanel.recursoEditar:
+        return FormularioRecursoPage(
+          key: ValueKey('recurso-editar-${recursoEnEdicion?['id']}'),
+          recurso: recursoEnEdicion,
+          alTerminar: () => abrirVista(VistaPanel.recursos),
         );
       case VistaPanel.inicio:
         return contenido(context, esEscritorio);
@@ -3432,6 +3490,1197 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
                                 ),
                               ),
                             ],
+                            const SizedBox(height: 28),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                OutlinedButton(
+                                  onPressed:
+                                      cargando ? null : widget.alTerminar,
+                                  child: const Text('Cancelar'),
+                                ),
+                                const SizedBox(width: 12),
+                                FilledButton(
+                                  onPressed: cargando ? null : guardar,
+                                  child: cargando
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Text('Guardar'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class RecursosPage extends StatefulWidget {
+  final VoidCallback alNuevo;
+  final ValueChanged<Map<String, dynamic>> alEditar;
+
+  const RecursosPage({
+    super.key,
+    required this.alNuevo,
+    required this.alEditar,
+  });
+
+  @override
+  State<RecursosPage> createState() => _RecursosPageState();
+}
+
+class _RecursosPageState extends State<RecursosPage> {
+  static const TextStyle estiloEncabezado = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  final busquedaController = TextEditingController();
+
+  List<dynamic> recursos = [];
+  bool cargando = true;
+  String busqueda = '';
+
+  @override
+  void initState() {
+    super.initState();
+    cargarRecursos();
+  }
+
+  @override
+  void dispose() {
+    busquedaController.dispose();
+    super.dispose();
+  }
+
+  Future<void> cargarRecursos() async {
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.get('/recursos');
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          recursos = decodificar(respuesta.body) as List<dynamic>;
+          cargando = false;
+        });
+      } else {
+        setState(() {
+          cargando = false;
+        });
+
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudieron cargar los recursos',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  Future<void> confirmarCambioEstado(
+    int recursoId,
+    String codigo,
+    String nombre,
+    String estadoActual,
+  ) async {
+    final darDeBaja = estadoActual == 'DISPONIBLE';
+    final colores = Theme.of(context).colorScheme;
+
+    final textoBaja =
+        "El recurso '[$codigo] $nombre' pasará a estado NO DISPONIBLE. "
+        "No podrá recibir nuevas solicitudes de reservas académicas, pero "
+        "se conservará el historial previo de reservas.";
+
+    final textoReactivar =
+        "El recurso '[$codigo] $nombre' volverá a estado DISPONIBLE y "
+        "podrá recibir nuevas solicitudes de reservas académicas.";
+
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          darDeBaja ? 'Confirmar dar de baja' : 'Confirmar reactivación',
+        ),
+        content: Text(darDeBaja ? textoBaja : textoReactivar),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: darDeBaja
+                ? TextButton.styleFrom(foregroundColor: colores.error)
+                : null,
+            child: Text(darDeBaja ? 'Dar de baja' : 'Reactivar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmado != true || !mounted) return;
+
+    await cambiarEstado(recursoId, estadoActual);
+  }
+
+  Future<void> cambiarEstado(
+    int recursoId,
+    String estadoActual,
+  ) async {
+    final nuevoEstado =
+        estadoActual == 'DISPONIBLE' ? 'NO_DISPONIBLE' : 'DISPONIBLE';
+
+    try {
+      final respuesta = await ApiAutenticada.patch(
+        '/recursos/$recursoId/estado',
+        {'estado': nuevoEstado},
+      );
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        mostrarMensaje(
+          context,
+          nuevoEstado == 'NO_DISPONIBLE'
+              ? 'Recurso dado de baja correctamente'
+              : 'Recurso reactivado correctamente',
+        );
+
+        cargarRecursos();
+      } else {
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudo cambiar el estado',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  List<dynamic> get recursosFiltrados {
+    final texto = busqueda.trim().toLowerCase();
+
+    if (texto.isEmpty) return recursos;
+
+    return recursos.where((recurso) {
+      final campos = [
+        recurso['nombre'],
+        recurso['codigo_inventario'],
+        recurso['ubicacion'],
+      ];
+
+      return campos.any(
+        (campo) => (campo ?? '').toString().toLowerCase().contains(texto),
+      );
+    }).toList();
+  }
+
+  String iniciales(String nombre) {
+    final partes = nombre
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((parte) => parte.isNotEmpty)
+        .toList();
+
+    if (partes.isEmpty) return '?';
+
+    if (partes.length == 1) return partes.first.substring(0, 1).toUpperCase();
+
+    return (partes.first.substring(0, 1) + partes.last.substring(0, 1))
+        .toUpperCase();
+  }
+
+  Widget chipTipo(BuildContext context, String tipo) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        border: Border.all(color: colores.outline),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        tipo,
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+      ),
+    );
+  }
+
+  Widget chipEstado(String estado) {
+    final disponible = estado == 'DISPONIBLE';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: disponible
+            ? const Color(0xFFE2F4E5)
+            : const Color(0xFFFFE4C7),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        disponible ? 'DISPONIBLE' : 'NO DISPONIBLE',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
+          color: disponible
+              ? const Color(0xFF1B6B2F)
+              : const Color(0xFFB4470A),
+        ),
+      ),
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                amplio ? 'Mantenimiento de recursos' : 'Mantenimiento',
+                style: TextStyle(
+                  fontSize: amplio ? 34 : 26,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              if (amplio) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Administra los laboratorios y recursos académicos disponibles para reservas.',
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        FilledButton.icon(
+          onPressed: widget.alNuevo,
+          icon: const Icon(Icons.add),
+          label: const Text('Nuevo recurso'),
+        ),
+      ],
+    );
+  }
+
+  Widget barraBusqueda(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: TextField(
+          controller: busquedaController,
+          onChanged: (valor) {
+            setState(() {
+              busqueda = valor;
+            });
+          },
+          decoration: InputDecoration(
+            hintText: 'Buscar por código, nombre o ubicación...',
+            prefixIcon: const Icon(Icons.search),
+            suffixIcon: busqueda.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Limpiar búsqueda',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      busquedaController.clear();
+
+                      setState(() {
+                        busqueda = '';
+                      });
+                    },
+                  ),
+            filled: true,
+            fillColor: colores.surfaceContainerHighest,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(30),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget celdaEncabezado(String texto, int flex) {
+    return Expanded(
+      flex: flex,
+      child: Text(texto, style: estiloEncabezado),
+    );
+  }
+
+  Widget botonBaja(
+    Map<String, dynamic> recurso,
+    String estado, {
+    required bool compacto,
+  }) {
+    final disponible = estado == 'DISPONIBLE';
+
+    final tooltip = disponible ? 'Dar de baja' : 'Reactivar';
+
+    void accion() {
+      confirmarCambioEstado(
+        recurso['id'],
+        (recurso['codigo_inventario'] ?? '').toString(),
+        (recurso['nombre'] ?? '').toString(),
+        estado,
+      );
+    }
+
+    // Basurero para dar de baja (baja logica: no se borra nada).
+    // Basurero con flecha de retorno para reactivar.
+    final icono =
+        disponible ? Icons.delete_outline : Icons.restore_from_trash_outlined;
+
+    if (compacto) {
+      return IconButton(
+        tooltip: tooltip,
+        icon: Icon(icono),
+        onPressed: accion,
+      );
+    }
+
+    return OutlinedButton.icon(
+      onPressed: accion,
+      icon: Icon(icono, size: 18),
+      label: Text(disponible ? 'Dar de baja' : 'Reactivar'),
+    );
+  }
+
+  Widget filaTabla(BuildContext context, Map<String, dynamic> recurso) {
+    final colores = Theme.of(context).colorScheme;
+
+    final estado = (recurso['estado'] ?? 'DISPONIBLE').toString();
+    final disponible = estado == 'DISPONIBLE';
+    final nombre = (recurso['nombre'] ?? 'Sin nombre').toString();
+
+    final estiloTexto = TextStyle(
+      fontSize: 14,
+      color: disponible ? colores.onSurface : colores.onSurfaceVariant,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 2,
+            child: Text(
+              (recurso['codigo_inventario'] ?? '').toString(),
+              overflow: TextOverflow.ellipsis,
+              style: estiloTexto.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: colores.primaryContainer,
+                  child: Text(
+                    iniciales(nombre),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: colores.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    nombre,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: estiloTexto.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipTipo(
+                context,
+                (recurso['tipo_recurso'] ?? '').toString(),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              (recurso['ubicacion'] ?? '').toString(),
+              overflow: TextOverflow.ellipsis,
+              style: estiloTexto,
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipEstado(estado),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: 'Modificar recurso',
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: () => widget.alEditar(recurso),
+                ),
+                botonBaja(recurso, estado, compacto: true),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget tabla(BuildContext context, List<dynamic> lista) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Container(
+            color: colores.surfaceContainerHigh,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: Row(
+              children: [
+                celdaEncabezado('Código', 2),
+                celdaEncabezado('Recurso', 3),
+                celdaEncabezado('Tipo', 2),
+                celdaEncabezado('Ubicación', 3),
+                celdaEncabezado('Estado', 2),
+                const SizedBox(
+                  width: 96,
+                  child: Text(
+                    'Acciones',
+                    textAlign: TextAlign.right,
+                    style: estiloEncabezado,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          for (final recurso in lista) ...[
+            Divider(height: 1, color: colores.outlineVariant),
+            filaTabla(context, recurso),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget tarjetaRecurso(BuildContext context, Map<String, dynamic> recurso) {
+    final colores = Theme.of(context).colorScheme;
+
+    final estado = (recurso['estado'] ?? 'DISPONIBLE').toString();
+    final disponible = estado == 'DISPONIBLE';
+    final nombre = (recurso['nombre'] ?? 'Sin nombre').toString();
+    final codigo = (recurso['codigo_inventario'] ?? '').toString();
+    final tipo = (recurso['tipo_recurso'] ?? '').toString();
+    final ubicacion = (recurso['ubicacion'] ?? '').toString();
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        nombre,
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: disponible
+                              ? colores.onSurface
+                              : colores.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '[$codigo] • $tipo',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colores.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        ubicacion,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colores.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                chipEstado(estado),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Divider(height: 1, color: colores.outlineVariant),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text(
+                  'Acciones:',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => widget.alEditar(recurso),
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: const Text('Editar'),
+                      ),
+                      botonBaja(recurso, estado, compacto: false),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget cuerpoLista(BuildContext context, bool esTabla) {
+    if (cargando) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    final lista = recursosFiltrados;
+
+    if (lista.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: Text(
+            recursos.isEmpty
+                ? 'No hay recursos registrados'
+                : 'No se encontraron recursos para "$busqueda"',
+          ),
+        ),
+      );
+    }
+
+    if (esTabla) return tabla(context, lista);
+
+    return Column(
+      children: [
+        for (final recurso in lista) tarjetaRecurso(context, recurso),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final ancho = restricciones.maxWidth;
+        final amplio = ancho >= 600;
+        final esTabla = ancho >= 940;
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              encabezado(context, amplio),
+              SizedBox(height: amplio ? 24 : 16),
+              barraBusqueda(context),
+              const SizedBox(height: 20),
+              cuerpoLista(context, esTabla),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class FormularioRecursoPage extends StatefulWidget {
+  final Map<String, dynamic>? recurso;
+  final VoidCallback alTerminar;
+
+  const FormularioRecursoPage({
+    super.key,
+    this.recurso,
+    required this.alTerminar,
+  });
+
+  @override
+  State<FormularioRecursoPage> createState() => _FormularioRecursoPageState();
+}
+
+class _FormularioRecursoPageState extends State<FormularioRecursoPage> {
+  final _formKey = GlobalKey<FormState>();
+
+  late final TextEditingController codigoController;
+  late final TextEditingController nombreController;
+  late final TextEditingController ubicacionController;
+  late final TextEditingController descripcionController;
+
+  final codigoFocusNode = FocusNode();
+  final nombreFocusNode = FocusNode();
+  final ubicacionFocusNode = FocusNode();
+  final descripcionFocusNode = FocusNode();
+
+  late String tipoRecurso;
+  late String estado;
+
+  bool cargando = false;
+  bool validarAlEscribir = false;
+  Map<String, String> erroresServidor = {};
+
+  bool get esEdicion => widget.recurso != null;
+
+  @override
+  void initState() {
+    super.initState();
+
+    final recurso = widget.recurso;
+
+    codigoController = TextEditingController(
+      text: recurso?['codigo_inventario']?.toString() ?? '',
+    );
+
+    nombreController = TextEditingController(
+      text: recurso?['nombre']?.toString() ?? '',
+    );
+
+    ubicacionController = TextEditingController(
+      text: recurso?['ubicacion']?.toString() ?? '',
+    );
+
+    descripcionController = TextEditingController(
+      text: recurso?['descripcion']?.toString() ?? '',
+    );
+
+    tipoRecurso = recurso?['tipo_recurso']?.toString() ?? 'LABORATORIO';
+    estado = recurso?['estado']?.toString() ?? 'DISPONIBLE';
+  }
+
+  @override
+  void dispose() {
+    codigoController.dispose();
+    nombreController.dispose();
+    ubicacionController.dispose();
+    descripcionController.dispose();
+
+    codigoFocusNode.dispose();
+    nombreFocusNode.dispose();
+    ubicacionFocusNode.dispose();
+    descripcionFocusNode.dispose();
+
+    super.dispose();
+  }
+
+  void limpiarError(String campo) {
+    if (erroresServidor.containsKey(campo)) {
+      setState(() {
+        erroresServidor.remove(campo);
+      });
+    }
+  }
+
+  String? validarCodigo(String? valor) {
+    final texto = (valor ?? '').trim();
+
+    if (texto.isEmpty) return 'Introduce el código del recurso.';
+    if (texto.length > 50) {
+      return 'El código no puede superar los 50 caracteres.';
+    }
+
+    return null;
+  }
+
+  String? validarNombre(String? valor) {
+    final texto = (valor ?? '').trim();
+
+    if (texto.isEmpty) return 'Introduce el nombre del recurso.';
+    if (texto.length > 150) {
+      return 'El nombre no puede superar los 150 caracteres.';
+    }
+
+    return null;
+  }
+
+  String? validarUbicacion(String? valor) {
+    final texto = (valor ?? '').trim();
+
+    if (texto.isEmpty) return 'Introduce la ubicación física.';
+    if (texto.length > 150) {
+      return 'La ubicación no puede superar los 150 caracteres.';
+    }
+
+    return null;
+  }
+
+  String? validarDescripcion(String? valor) {
+    final texto = (valor ?? '').trim();
+
+    if (texto.length > 500) {
+      return 'La descripción no puede superar los 500 caracteres.';
+    }
+
+    return null;
+  }
+
+  Future<void> guardar() async {
+    setState(() {
+      validarAlEscribir = true;
+    });
+
+    if (!_formKey.currentState!.validate()) {
+      enfocarPrimerError([
+        (codigoFocusNode, () => esEdicion ? null : validarCodigo(codigoController.text)),
+        (nombreFocusNode, () => validarNombre(nombreController.text)),
+        (ubicacionFocusNode, () => validarUbicacion(ubicacionController.text)),
+        (
+          descripcionFocusNode,
+          () => validarDescripcion(descripcionController.text),
+        ),
+      ]);
+      return;
+    }
+
+    final datos = <String, dynamic>{
+      'nombre': nombreController.text.trim(),
+      'tipo_recurso': tipoRecurso,
+      'ubicacion': ubicacionController.text.trim(),
+      'descripcion': descripcionController.text.trim().isEmpty
+          ? null
+          : descripcionController.text.trim(),
+      'estado': estado,
+    };
+
+    // El codigo de inventario solo se define al crear el recurso: luego
+    // queda fijo porque identifica al bien fisico.
+    if (!esEdicion) {
+      datos['codigo_inventario'] = codigoController.text.trim();
+    }
+
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = esEdicion
+          ? await ApiAutenticada.put(
+              '/recursos/${widget.recurso!['id']}',
+              datos,
+            )
+          : await ApiAutenticada.post('/recursos', datos);
+
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      if (!SesionUsuario.activa) return;
+
+      final resultado = decodificar(respuesta.body);
+
+      if (respuesta.statusCode == 200 || respuesta.statusCode == 201) {
+        mostrarMensaje(
+          context,
+          esEdicion
+              ? 'Recurso modificado correctamente'
+              : 'Recurso registrado correctamente',
+        );
+
+        widget.alTerminar();
+      } else {
+        final focos = {
+          'codigo_inventario': codigoFocusNode,
+          'nombre': nombreFocusNode,
+          'ubicacion': ubicacionFocusNode,
+          'descripcion': descripcionFocusNode,
+        };
+
+        final errores = {
+          for (final entrada in erroresDe(resultado).entries)
+            if (focos.containsKey(entrada.key)) entrada.key: entrada.value,
+        };
+
+        if (errores.isNotEmpty) {
+          setState(() {
+            erroresServidor = errores;
+          });
+
+          for (final campo in focos.keys) {
+            if (errores.containsKey(campo)) {
+              focos[campo]!.requestFocus();
+              break;
+            }
+          }
+        } else {
+          mostrarMensaje(
+            context,
+            mensajeDe(
+              resultado,
+              esEdicion
+                  ? 'No se pudo modificar el recurso'
+                  : 'No se pudo registrar el recurso',
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  Widget fila(bool ancho, Widget primero, Widget segundo) {
+    if (!ancho) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          primero,
+          const SizedBox(height: 16),
+          segundo,
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: primero),
+        const SizedBox(width: 16),
+        Expanded(child: segundo),
+      ],
+    );
+  }
+
+  Widget tituloSeccion(BuildContext context, String texto) {
+    return Text(
+      texto,
+      style: TextStyle(
+        fontSize: 20,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        IconButton.filledTonal(
+          tooltip: 'Volver',
+          onPressed: widget.alTerminar,
+          icon: const Icon(Icons.arrow_back),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                esEdicion ? 'Editar recurso' : 'Nuevo recurso',
+                style: TextStyle(
+                  fontSize: amplio ? 32 : 26,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                esEdicion
+                    ? 'Actualiza la información, ubicación y disponibilidad del recurso académico.'
+                    : 'Registrar un nuevo laboratorio o recurso académico disponible para reservas institucionales.',
+                style: TextStyle(
+                  fontSize: 15,
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // Campo de solo lectura: el codigo de inventario identifica al bien
+  // fisico y no se puede editar luego de crear el recurso.
+  Widget campoCodigoBloqueado() {
+    return TextFormField(
+      enabled: false,
+      initialValue: codigoController.text,
+      decoration: const InputDecoration(
+        labelText: 'Código del recurso *',
+        border: OutlineInputBorder(),
+        suffixIcon: Icon(Icons.lock_outline),
+      ),
+    );
+  }
+
+  Widget campoEstado(bool ancho) {
+    if (ancho) {
+      return DropdownButtonFormField<String>(
+        initialValue: estado,
+        decoration: const InputDecoration(
+          labelText: 'Estado *',
+          border: OutlineInputBorder(),
+        ),
+        items: const [
+          DropdownMenuItem(value: 'DISPONIBLE', child: Text('DISPONIBLE')),
+          DropdownMenuItem(
+            value: 'NO_DISPONIBLE',
+            child: Text('NO DISPONIBLE'),
+          ),
+        ],
+        onChanged: (valor) {
+          if (valor == null) return;
+
+          setState(() {
+            estado = valor;
+          });
+        },
+      );
+    }
+
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        'Estado * (${estado == 'DISPONIBLE' ? 'DISPONIBLE' : 'NO DISPONIBLE'})',
+      ),
+      value: estado == 'DISPONIBLE',
+      onChanged: (disponible) {
+        setState(() {
+          estado = disponible ? 'DISPONIBLE' : 'NO_DISPONIBLE';
+        });
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final amplio = restricciones.maxWidth >= 600;
+        final ancho = restricciones.maxWidth >= 720;
+
+        final campoCodigo = esEdicion
+            ? campoCodigoBloqueado()
+            : CampoTexto(
+                controller: codigoController,
+                focusNode: codigoFocusNode,
+                etiqueta: 'Código del recurso *',
+                validator: validarCodigo,
+                validarAlEscribir: validarAlEscribir,
+                errorServidor: erroresServidor['codigo_inventario'],
+                onCambio: () => limpiarError('codigo_inventario'),
+                onEnviar: (_) {
+                  nombreFocusNode.requestFocus();
+                },
+              );
+
+        final campoTipo = DropdownButtonFormField<String>(
+          initialValue: tipoRecurso,
+          decoration: const InputDecoration(
+            labelText: 'Tipo de recurso *',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(
+              value: 'LABORATORIO',
+              child: Text('LABORATORIO'),
+            ),
+            DropdownMenuItem(value: 'EQUIPO', child: Text('EQUIPO')),
+          ],
+          onChanged: (valor) {
+            if (valor == null) return;
+
+            setState(() {
+              tipoRecurso = valor;
+            });
+          },
+        );
+
+        final campoNombre = CampoTexto(
+          controller: nombreController,
+          focusNode: nombreFocusNode,
+          etiqueta: 'Nombre del recurso *',
+          validator: validarNombre,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['nombre'],
+          onCambio: () => limpiarError('nombre'),
+          onEnviar: (_) {
+            ubicacionFocusNode.requestFocus();
+          },
+        );
+
+        final campoUbicacion = CampoTexto(
+          controller: ubicacionController,
+          focusNode: ubicacionFocusNode,
+          etiqueta: 'Ubicación física *',
+          validator: validarUbicacion,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['ubicacion'],
+          onCambio: () => limpiarError('ubicacion'),
+          onEnviar: (_) {
+            descripcionFocusNode.requestFocus();
+          },
+        );
+
+        final campoDescripcion = TextFormField(
+          controller: descripcionController,
+          focusNode: descripcionFocusNode,
+          maxLines: 3,
+          textInputAction: TextInputAction.done,
+          autovalidateMode: (validarAlEscribir)
+              ? AutovalidateMode.onUserInteraction
+              : AutovalidateMode.disabled,
+          validator: validarDescripcion,
+          forceErrorText: erroresServidor['descripcion'],
+          onChanged: (_) => limpiarError('descripcion'),
+          onFieldSubmitted: (_) => guardar(),
+          decoration: const InputDecoration(
+            labelText: 'Descripción y características principales',
+            border: OutlineInputBorder(),
+            alignLabelWithHint: true,
+          ),
+        );
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1100),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  encabezado(context, amplio),
+                  const SizedBox(height: 24),
+                  Card.outlined(
+                    margin: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      side: BorderSide(color: colores.outlineVariant),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.all(amplio ? 32 : 20),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            tituloSeccion(context, 'Datos del recurso'),
+                            const SizedBox(height: 16),
+                            fila(ancho, campoCodigo, campoTipo),
+                            const SizedBox(height: 16),
+                            fila(ancho, campoNombre, campoUbicacion),
+                            const SizedBox(height: 16),
+                            campoDescripcion,
+                            const SizedBox(height: 16),
+                            campoEstado(ancho),
                             const SizedBox(height: 28),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.end,
