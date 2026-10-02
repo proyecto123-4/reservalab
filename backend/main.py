@@ -973,6 +973,65 @@ def evaluar_reserva(
     }
 
 
+@app.get("/reservas/mias")
+def listar_mis_reservas(
+    db: Session = Depends(get_db),
+    sesion: Sesion = Depends(sesion_valida)
+):
+    reservas = db.query(Reserva).filter(
+        Reserva.solicitante_id == sesion.usuario.id
+    ).order_by(Reserva.id).all()
+
+    return [representar_reserva(reserva) for reserva in reservas]
+
+
+@app.patch("/reservas/{reserva_id}/cancelar")
+def cancelar_reserva(
+    reserva_id: int,
+    db: Session = Depends(get_db),
+    sesion: Sesion = Depends(sesion_valida)
+):
+    reserva = db.query(Reserva).filter(
+        Reserva.id == reserva_id
+    ).first()
+
+    if not reserva:
+        raise HTTPException(
+            status_code=404,
+            detail="Reserva no encontrada"
+        )
+
+    if reserva.solicitante_id != sesion.usuario.id:
+        raise HTTPException(
+            status_code=403,
+            detail="No puedes cancelar una reserva que no es tuya"
+        )
+
+    if reserva.estado != EstadoReserva.PENDIENTE:
+        raise HTTPException(
+            status_code=400,
+            detail="Solo se pueden cancelar solicitudes pendientes"
+        )
+
+    # El solicitante cancela su propia solicitud: no interviene ningun
+    # administrador, por eso no se toca responsable_id ni
+    # observacion_administrativa.
+    reserva.estado = EstadoReserva.CANCELADA
+
+    db.commit()
+    db.refresh(reserva)
+
+    print(
+        f"[RESERVA] {sesion.usuario.usuario} cancelo su reserva #{reserva.id} "
+        f"({reserva.recurso.codigo_inventario})"
+    )
+
+    return {
+        "mensaje": "Solicitud cancelada correctamente",
+        **representar_reserva(reserva)
+    }
+
+
 def minutos_restantes(hasta: datetime) -> int:
     segundos = (hasta - ahora_utc()).total_seconds()
 
