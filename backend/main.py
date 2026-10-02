@@ -82,6 +82,8 @@ app.add_middleware(
 
 Base.metadata.create_all(bind=engine)
 
+import user
+
 
 @app.exception_handler(ErrorCampo)
 async def manejar_error_campo(request: Request, exc: ErrorCampo):
