@@ -1176,6 +1176,7 @@ enum VistaPanel {
   estadoReservas,
   misReservas,
   reporteReservas,
+  historialCambios,
 }
 
 class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
@@ -1199,6 +1200,7 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
     VistaPanel.recursoEditar,
     VistaPanel.estadoReservas,
     VistaPanel.reporteReservas,
+    VistaPanel.historialCambios,
   };
 
   void abrirVista(
@@ -1242,6 +1244,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
 
     if (opcion.clave == 'reporteReservas') {
       return vista == VistaPanel.reporteReservas;
+    }
+
+    if (opcion.clave == 'historialCambios') {
+      return vista == VistaPanel.historialCambios;
     }
 
     return false;
@@ -1345,11 +1351,13 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               clave: 'reporteReservas',
               accion: () => abrirVista(VistaPanel.reporteReservas),
             ),
-            const OpcionMenu(
+            OpcionMenu(
               icon: Icons.history,
               titulo: 'Historial de cambios',
               descripcion:
                   'Registro de los cambios realizados sobre las reservas.',
+              clave: 'historialCambios',
+              accion: () => abrirVista(VistaPanel.historialCambios),
             ),
           ],
         ),
@@ -1584,6 +1592,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Mis reservas';
       case VistaPanel.reporteReservas:
         return 'Reporte de reservas';
+      case VistaPanel.historialCambios:
+        return 'Historial de cambios';
       case VistaPanel.inicio:
         return 'ReservaLab';
     }
@@ -1610,6 +1620,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       case VistaPanel.misReservas:
         return 'ReservaLab';
       case VistaPanel.reporteReservas:
+        return 'ReservaLab';
+      case VistaPanel.historialCambios:
         return 'ReservaLab';
       case VistaPanel.inicio:
         return null;
@@ -2042,6 +2054,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       case VistaPanel.reporteReservas:
         return const ReporteReservasPage(
           key: ValueKey('reporte-reservas'),
+        );
+      case VistaPanel.historialCambios:
+        return const HistorialCambiosPage(
+          key: ValueKey('historial-cambios'),
         );
       case VistaPanel.inicio:
         return contenido(context, esEscritorio);
@@ -6424,17 +6440,36 @@ class _MisReservasPageState extends State<MisReservasPage> {
 
   Future<void> confirmarCancelar(Map<String, dynamic> reserva) async {
     final colores = Theme.of(context).colorScheme;
+    final motivoController = TextEditingController();
 
     final confirmado = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Cancelar solicitud de reserva'),
-        content: Text(
-          '¿Querés cancelar la solicitud de '
-          '"${reserva['recurso_nombre']}" para el '
-          '${formatearFechaIso((reserva['fecha'] ?? '').toString())} de '
-          '${reserva['hora_inicio']} a ${reserva['hora_fin']}? '
-          'Esta acción no se puede deshacer.',
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '¿Querés cancelar la solicitud de '
+                '"${reserva['recurso_nombre']}" para el '
+                '${formatearFechaIso((reserva['fecha'] ?? '').toString())} de '
+                '${reserva['hora_inicio']} a ${reserva['hora_fin']}? '
+                'Esta acción no se puede deshacer.',
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: motivoController,
+                maxLength: 500,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Motivo de la cancelación (opcional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -6450,12 +6485,18 @@ class _MisReservasPageState extends State<MisReservasPage> {
       ),
     );
 
-    if (confirmado != true || !mounted) return;
+    if (confirmado != true || !mounted) {
+      motivoController.dispose();
+      return;
+    }
+
+    final motivo = motivoController.text.trim();
+    motivoController.dispose();
 
     try {
       final respuesta = await ApiAutenticada.patch(
         '/reservas/${reserva['id']}/cancelar',
-        {},
+        {'motivo_cancelacion': motivo.isEmpty ? null : motivo},
       );
 
       if (!mounted || !SesionUsuario.activa) return;
@@ -6921,10 +6962,19 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
   List<dynamic> reservas = [];
   bool cargando = true;
 
+  // Valores que el usuario esta eligiendo en el formulario de filtros,
+  // todavia no aplicados al listado.
   DateTime? fechaDesde;
   DateTime? fechaHasta;
   String recursoBuscado = '';
   String estadoSeleccionado = 'TODOS';
+
+  // Valores realmente aplicados al listado. Solo cambian cuando se
+  // presiona "Filtrar reporte" (o "Limpiar campos").
+  DateTime? fechaDesdeAplicada;
+  DateTime? fechaHastaAplicada;
+  String recursoAplicado = '';
+  String estadoAplicado = 'TODOS';
 
   @override
   void initState() {
@@ -7022,6 +7072,17 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
     });
   }
 
+  void aplicarFiltros() {
+    FocusScope.of(context).unfocus();
+
+    setState(() {
+      fechaDesdeAplicada = fechaDesde;
+      fechaHastaAplicada = fechaHasta;
+      recursoAplicado = recursoBuscado;
+      estadoAplicado = estadoSeleccionado;
+    });
+  }
+
   void limpiarFiltros() {
     recursoController.clear();
 
@@ -7030,27 +7091,32 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
       fechaHasta = null;
       recursoBuscado = '';
       estadoSeleccionado = 'TODOS';
+
+      fechaDesdeAplicada = null;
+      fechaHastaAplicada = null;
+      recursoAplicado = '';
+      estadoAplicado = 'TODOS';
     });
   }
 
   List<dynamic> get reservasFiltradas {
-    final texto = recursoBuscado.trim().toLowerCase();
+    final texto = recursoAplicado.trim().toLowerCase();
 
     final lista = reservas.where((reserva) {
-      if (estadoSeleccionado != 'TODOS' &&
-          reserva['estado'] != estadoSeleccionado) {
+      if (estadoAplicado != 'TODOS' &&
+          reserva['estado'] != estadoAplicado) {
         return false;
       }
 
       final fechaReserva = (reserva['fecha'] ?? '').toString();
 
-      if (fechaDesde != null &&
-          fechaReserva.compareTo(formatearFechaApi(fechaDesde!)) < 0) {
+      if (fechaDesdeAplicada != null &&
+          fechaReserva.compareTo(formatearFechaApi(fechaDesdeAplicada!)) < 0) {
         return false;
       }
 
-      if (fechaHasta != null &&
-          fechaReserva.compareTo(formatearFechaApi(fechaHasta!)) > 0) {
+      if (fechaHastaAplicada != null &&
+          fechaReserva.compareTo(formatearFechaApi(fechaHastaAplicada!)) > 0) {
         return false;
       }
 
@@ -7342,10 +7408,7 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
                   child: const Text('Limpiar campos'),
                 ),
                 FilledButton.icon(
-                  onPressed: () {
-                    FocusScope.of(context).unfocus();
-                    setState(() {});
-                  },
+                  onPressed: aplicarFiltros,
                   icon: const Icon(Icons.filter_alt_outlined),
                   label: const Text('Filtrar reporte'),
                 ),
@@ -7645,6 +7708,799 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
               encabezado(context, amplio),
               SizedBox(height: amplio ? 24 : 16),
               tarjetaFiltros(context, amplio),
+              const SizedBox(height: 24),
+              encabezadoListado(lista),
+              const SizedBox(height: 12),
+              cuerpoLista(context, esTabla, lista),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class HistorialCambiosPage extends StatefulWidget {
+  const HistorialCambiosPage({super.key});
+
+  @override
+  State<HistorialCambiosPage> createState() => _HistorialCambiosPageState();
+}
+
+class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
+  static const TextStyle estiloEncabezado = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  static const Map<String, (Color, Color)> _coloresAccion = {
+    'CREACION': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+    'APROBACION': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
+    'RECHAZO': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
+    'CANCELACION': (Color(0xFFE7E7E7), Color(0xFF555555)),
+  };
+
+  static const Map<String, String> _etiquetaAccion = {
+    'CREACION': 'Creación',
+    'APROBACION': 'Aprobación',
+    'RECHAZO': 'Rechazo',
+    'CANCELACION': 'Cancelación',
+  };
+
+  static const Map<String, (Color, Color)> _coloresEstado = {
+    'PENDIENTE': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
+    'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
+    'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
+    'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
+    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+  };
+
+  final busquedaController = TextEditingController();
+
+  List<dynamic> historial = [];
+  bool cargando = true;
+  String busqueda = '';
+  String accionSeleccionada = 'TODAS';
+  DateTime? fechaDesde;
+  DateTime? fechaHasta;
+
+  @override
+  void initState() {
+    super.initState();
+    cargarHistorial();
+  }
+
+  @override
+  void dispose() {
+    busquedaController.dispose();
+    super.dispose();
+  }
+
+  Future<void> cargarHistorial() async {
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.get('/historial');
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          historial = decodificar(respuesta.body) as List<dynamic>;
+          cargando = false;
+        });
+      } else {
+        setState(() {
+          cargando = false;
+        });
+
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudo cargar el historial',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  String _dosDigitos(int valor) => valor.toString().padLeft(2, '0');
+
+  String formatearFechaVisible(DateTime valor) {
+    return '${_dosDigitos(valor.day)}/${_dosDigitos(valor.month)}/${valor.year}';
+  }
+
+  String formatearFechaHora(String iso) {
+    final fecha = DateTime.tryParse(iso);
+    if (fecha == null) return iso;
+
+    final local = fecha.toLocal();
+    return '${formatearFechaVisible(local)} '
+        '${_dosDigitos(local.hour)}:${_dosDigitos(local.minute)}';
+  }
+
+  Future<void> seleccionarFechaDesde() async {
+    final hoy = DateTime.now();
+
+    final seleccionada = await showDatePicker(
+      context: context,
+      initialDate: fechaDesde ?? DateTime(hoy.year, hoy.month, hoy.day),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(hoy.year + 1, hoy.month, hoy.day),
+    );
+
+    if (seleccionada == null) return;
+
+    setState(() {
+      fechaDesde = seleccionada;
+    });
+  }
+
+  Future<void> seleccionarFechaHasta() async {
+    final hoy = DateTime.now();
+
+    final seleccionada = await showDatePicker(
+      context: context,
+      initialDate: fechaHasta ?? DateTime(hoy.year, hoy.month, hoy.day),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(hoy.year + 1, hoy.month, hoy.day),
+    );
+
+    if (seleccionada == null) return;
+
+    setState(() {
+      fechaHasta = seleccionada;
+    });
+  }
+
+  int contar(String accion) {
+    if (accion == 'TODAS') return historial.length;
+
+    return historial.where((item) => item['accion'] == accion).length;
+  }
+
+  List<dynamic> get historialFiltrado {
+    final texto = busqueda.trim().toLowerCase();
+
+    return historial.where((item) {
+      if (accionSeleccionada != 'TODAS' &&
+          item['accion'] != accionSeleccionada) {
+        return false;
+      }
+
+      final fechaItem = DateTime.tryParse(
+        (item['fecha_hora'] ?? '').toString(),
+      )?.toLocal();
+
+      if (fechaDesde != null) {
+        final desde =
+            DateTime(fechaDesde!.year, fechaDesde!.month, fechaDesde!.day);
+
+        if (fechaItem == null || fechaItem.isBefore(desde)) return false;
+      }
+
+      if (fechaHasta != null) {
+        final hasta = DateTime(
+          fechaHasta!.year,
+          fechaHasta!.month,
+          fechaHasta!.day,
+          23,
+          59,
+          59,
+        );
+
+        if (fechaItem == null || fechaItem.isAfter(hasta)) return false;
+      }
+
+      if (texto.isNotEmpty) {
+        final idReserva = '${item['reserva_id']}';
+        final usuarioLogin =
+            (item['usuario_usuario'] ?? '').toString().toLowerCase();
+        final usuarioNombre =
+            (item['usuario_nombre'] ?? '').toString().toLowerCase();
+
+        final coincide = idReserva.contains(texto) ||
+            usuarioLogin.contains(texto) ||
+            usuarioNombre.contains(texto);
+
+        if (!coincide) return false;
+      }
+
+      return true;
+    }).toList();
+  }
+
+  String _escaparCsv(String valor) {
+    if (valor.contains(',') || valor.contains('"') || valor.contains('\n')) {
+      return '"${valor.replaceAll('"', '""')}"';
+    }
+
+    return valor;
+  }
+
+  void exportarCsv() {
+    final lista = historialFiltrado;
+
+    if (lista.isEmpty) {
+      mostrarMensaje(
+        context,
+        'No hay registros para exportar con los filtros aplicados',
+      );
+      return;
+    }
+
+    final filas = <List<String>>[
+      [
+        'ID Cambio',
+        'ID Reserva',
+        'Recurso',
+        'Usuario',
+        'Nombre',
+        'Accion',
+        'Estado anterior',
+        'Estado nuevo',
+        'Fecha y hora',
+        'Observaciones',
+      ],
+      for (final item in lista)
+        [
+          '${item['id']}',
+          '${item['reserva_id']}',
+          (item['recurso_nombre'] ?? '').toString(),
+          (item['usuario_usuario'] ?? '').toString(),
+          (item['usuario_nombre'] ?? '').toString(),
+          _etiquetaAccion[item['accion']] ?? (item['accion'] ?? '').toString(),
+          (item['estado_anterior'] ?? '-').toString(),
+          (item['estado_nuevo'] ?? '').toString(),
+          formatearFechaHora((item['fecha_hora'] ?? '').toString()),
+          (item['observaciones'] ?? '').toString(),
+        ],
+    ];
+
+    final contenido =
+        filas.map((fila) => fila.map(_escaparCsv).join(',')).join('\r\n');
+
+    final bytes = utf8.encode('﻿$contenido');
+    final blob = html.Blob([bytes], 'text/csv;charset=utf-8');
+    final url = html.Url.createObjectUrlFromBlob(blob);
+
+    html.AnchorElement(href: url)
+      ..setAttribute(
+        'download',
+        'historial_cambios_${DateTime.now().millisecondsSinceEpoch}.csv',
+      )
+      ..click();
+
+    html.Url.revokeObjectUrl(url);
+
+    mostrarMensaje(context, 'Historial exportado correctamente');
+  }
+
+  Widget chipAccion(String accion) {
+    final (fondo, texto) = _coloresAccion[accion] ??
+        (const Color(0xFFE7E7E7), const Color(0xFF555555));
+    final etiqueta = _etiquetaAccion[accion] ?? accion;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: fondo,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        etiqueta,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
+          color: texto,
+        ),
+      ),
+    );
+  }
+
+  Widget chipEstado(String estado) {
+    final (fondo, texto) = _coloresEstado[estado] ??
+        (const Color(0xFFE7E7E7), const Color(0xFF555555));
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: fondo,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        estado,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: texto,
+        ),
+      ),
+    );
+  }
+
+  Widget transicionEstado(BuildContext context, Map<String, dynamic> item) {
+    final colores = Theme.of(context).colorScheme;
+    final anterior = item['estado_anterior'] as String?;
+    final nuevo = (item['estado_nuevo'] ?? '').toString();
+
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        anterior == null
+            ? Text('—', style: TextStyle(color: colores.onSurfaceVariant))
+            : chipEstado(anterior),
+        Icon(Icons.arrow_forward, size: 14, color: colores.onSurfaceVariant),
+        chipEstado(nuevo),
+      ],
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    final titulo = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Historial de cambios',
+          style: TextStyle(
+            fontSize: amplio ? 34 : 26,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+        if (amplio) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Registro de auditoría, trazabilidad del ciclo de vida de '
+            'reservas y operaciones del sistema.',
+            style: TextStyle(fontSize: 15, color: colores.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
+
+    final botones = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        OutlinedButton.icon(
+          onPressed: cargando ? null : cargarHistorial,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Actualizar'),
+        ),
+        FilledButton.icon(
+          onPressed: exportarCsv,
+          icon: const Icon(Icons.download),
+          label: const Text('Exportar a CSV'),
+        ),
+      ],
+    );
+
+    if (amplio) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: titulo),
+          const SizedBox(width: 16),
+          botones,
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        titulo,
+        const SizedBox(height: 16),
+        botones,
+      ],
+    );
+  }
+
+  Widget barraFiltros(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    final campoBusqueda = TextField(
+      controller: busquedaController,
+      onChanged: (valor) {
+        setState(() {
+          busqueda = valor;
+        });
+      },
+      decoration: InputDecoration(
+        hintText: 'Buscar por ID de reserva o nombre de usuario...',
+        prefixIcon: const Icon(Icons.search),
+        suffixIcon: busqueda.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Limpiar búsqueda',
+                icon: const Icon(Icons.close),
+                onPressed: () {
+                  busquedaController.clear();
+
+                  setState(() {
+                    busqueda = '';
+                  });
+                },
+              ),
+        filled: true,
+        fillColor: colores.surfaceContainerHighest,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+
+    final campoFechaDesde = InkWell(
+      onTap: seleccionarFechaDesde,
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'Fecha desde',
+          border: OutlineInputBorder(),
+          suffixIcon: Icon(Icons.calendar_today_outlined),
+        ),
+        child: Text(
+          fechaDesde == null ? 'Sin definir' : formatearFechaVisible(fechaDesde!),
+        ),
+      ),
+    );
+
+    final campoFechaHasta = InkWell(
+      onTap: seleccionarFechaHasta,
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'Fecha hasta',
+          border: OutlineInputBorder(),
+          suffixIcon: Icon(Icons.calendar_today_outlined),
+        ),
+        child: Text(
+          fechaHasta == null ? 'Sin definir' : formatearFechaVisible(fechaHasta!),
+        ),
+      ),
+    );
+
+    final campos = amplio
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 3, child: campoBusqueda),
+              const SizedBox(width: 12),
+              Expanded(flex: 2, child: campoFechaDesde),
+              const SizedBox(width: 12),
+              Expanded(flex: 2, child: campoFechaHasta),
+            ],
+          )
+        : Column(
+            children: [
+              campoBusqueda,
+              const SizedBox(height: 12),
+              campoFechaDesde,
+              const SizedBox(height: 12),
+              campoFechaHasta,
+            ],
+          );
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: campos,
+      ),
+    );
+  }
+
+  Widget filtrosAccion(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        ChoiceChip(
+          label: Text('Todas ${contar('TODAS')}'),
+          selected: accionSeleccionada == 'TODAS',
+          onSelected: (_) => setState(() => accionSeleccionada = 'TODAS'),
+        ),
+        ChoiceChip(
+          label: Text('Aprobaciones ${contar('APROBACION')}'),
+          selected: accionSeleccionada == 'APROBACION',
+          onSelected: (_) => setState(() => accionSeleccionada = 'APROBACION'),
+        ),
+        ChoiceChip(
+          label: Text('Rechazos ${contar('RECHAZO')}'),
+          selected: accionSeleccionada == 'RECHAZO',
+          onSelected: (_) => setState(() => accionSeleccionada = 'RECHAZO'),
+        ),
+        ChoiceChip(
+          label: Text('Cancelaciones ${contar('CANCELACION')}'),
+          selected: accionSeleccionada == 'CANCELACION',
+          onSelected: (_) => setState(() => accionSeleccionada = 'CANCELACION'),
+        ),
+        ChoiceChip(
+          label: Text('Creaciones ${contar('CREACION')}'),
+          selected: accionSeleccionada == 'CREACION',
+          onSelected: (_) => setState(() => accionSeleccionada = 'CREACION'),
+        ),
+      ],
+    );
+  }
+
+  Widget encabezadoListado(List<dynamic> lista) {
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 4,
+      children: [
+        const Text(
+          'Trazabilidad de cambios',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        ),
+        Text('Total encontrados: ${lista.length}'),
+      ],
+    );
+  }
+
+  Widget celdaEncabezado(String texto, int flex) {
+    return Expanded(
+      flex: flex,
+      child: Text(texto, style: estiloEncabezado),
+    );
+  }
+
+  Widget filaTabla(BuildContext context, Map<String, dynamic> item) {
+    final colores = Theme.of(context).colorScheme;
+    final observaciones = (item['observaciones'] ?? '').toString();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 55,
+            child: Text(
+              '#${item['id']}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          SizedBox(width: 65, child: Text('#${item['reserva_id']}')),
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  (item['usuario_nombre'] ?? '').toString(),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  '@${item['usuario_usuario']} · ${item['usuario_tipo_persona']}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colores.onSurfaceVariant,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipAccion((item['accion'] ?? '').toString()),
+            ),
+          ),
+          Expanded(flex: 3, child: transicionEstado(context, item)),
+          Expanded(
+            flex: 2,
+            child: Text(formatearFechaHora((item['fecha_hora'] ?? '').toString())),
+          ),
+          Expanded(
+            flex: 3,
+            child: observaciones.isEmpty
+                ? Text('—', style: TextStyle(color: colores.onSurfaceVariant))
+                : Text(
+                    '"$observaciones"',
+                    style: TextStyle(
+                      fontStyle: FontStyle.italic,
+                      color: colores.onSurfaceVariant,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget tabla(BuildContext context, List<dynamic> lista) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Container(
+            color: colores.surfaceContainerHigh,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 55,
+                  child: Text('ID', style: estiloEncabezado),
+                ),
+                const SizedBox(
+                  width: 65,
+                  child: Text('Reserva', style: estiloEncabezado),
+                ),
+                celdaEncabezado('Usuario responsable', 3),
+                celdaEncabezado('Acción', 2),
+                celdaEncabezado('Transición', 3),
+                celdaEncabezado('Fecha y hora', 2),
+                celdaEncabezado('Observaciones', 3),
+              ],
+            ),
+          ),
+          for (final item in lista) ...[
+            Divider(height: 1, color: colores.outlineVariant),
+            filaTabla(context, item),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget tarjetaItem(BuildContext context, Map<String, dynamic> item) {
+    final colores = Theme.of(context).colorScheme;
+    final observaciones = (item['observaciones'] ?? '').toString();
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    '#${item['id']} · Reserva #${item['reserva_id']}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colores.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                chipAccion((item['accion'] ?? '').toString()),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              (item['usuario_nombre'] ?? '').toString(),
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+            ),
+            Text(
+              '@${item['usuario_usuario']} · ${item['usuario_tipo_persona']}',
+              style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            transicionEstado(context, item),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.schedule,
+                  size: 14,
+                  color: colores.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text(formatearFechaHora((item['fecha_hora'] ?? '').toString())),
+              ],
+            ),
+            if (observaciones.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '"$observaciones"',
+                style: TextStyle(
+                  fontStyle: FontStyle.italic,
+                  color: colores.onSurfaceVariant,
+                ),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget cuerpoLista(BuildContext context, bool esTabla, List<dynamic> lista) {
+    if (cargando) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (lista.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: Text(
+            historial.isEmpty
+                ? 'Todavía no hay cambios registrados'
+                : 'No se encontraron registros para los filtros aplicados',
+          ),
+        ),
+      );
+    }
+
+    if (esTabla) return tabla(context, lista);
+
+    return Column(
+      children: [
+        for (final item in lista) tarjetaItem(context, item),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final ancho = restricciones.maxWidth;
+        final amplio = ancho >= 600;
+        final esTabla = ancho >= 1100;
+        final lista = cargando ? <dynamic>[] : historialFiltrado;
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              encabezado(context, amplio),
+              SizedBox(height: amplio ? 24 : 16),
+              barraFiltros(context, amplio),
+              const SizedBox(height: 16),
+              filtrosAccion(context),
               const SizedBox(height: 24),
               encabezadoListado(lista),
               const SizedBox(height: 12),

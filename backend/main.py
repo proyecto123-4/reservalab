@@ -15,6 +15,7 @@ from models.sesion import Sesion
 from models.persona import Persona, TipoPersona
 from models.recurso import Recurso, TipoRecurso, EstadoRecurso
 from models.reserva import Reserva, EstadoReserva
+from models.historial_cambio import HistorialCambio, AccionHistorial
 from security import verify_password, hash_password
 from auth import (
     get_db,
@@ -248,6 +249,15 @@ class EvaluarReservaRequest(BaseModel):
     @field_validator("observacion_administrativa")
     @classmethod
     def validar_observacion(cls, valor: str | None) -> str | None:
+        return texto_opcional(valor)
+
+
+class CancelarReservaRequest(BaseModel):
+    motivo_cancelacion: str | None = Field(default=None, max_length=500)
+
+    @field_validator("motivo_cancelacion")
+    @classmethod
+    def validar_motivo_cancelacion(cls, valor: str | None) -> str | None:
         return texto_opcional(valor)
 
 
@@ -795,6 +805,46 @@ def representar_reserva(reserva: Reserva) -> dict:
     }
 
 
+def registrar_historial(
+    db: Session,
+    reserva: Reserva,
+    usuario_id: int,
+    accion: AccionHistorial,
+    estado_anterior: str | None,
+    estado_nuevo: str,
+    observaciones: str | None
+) -> None:
+    db.add(HistorialCambio(
+        reserva_id=reserva.id,
+        usuario_id=usuario_id,
+        accion=accion,
+        estado_anterior=estado_anterior,
+        estado_nuevo=estado_nuevo,
+        observaciones=observaciones,
+        fecha_hora=ahora_utc()
+    ))
+
+
+def representar_historial(item: HistorialCambio) -> dict:
+    usuario = item.usuario
+    persona = usuario.persona
+    reserva = item.reserva
+
+    return {
+        "id": item.id,
+        "reserva_id": item.reserva_id,
+        "recurso_nombre": reserva.recurso.nombre if reserva else None,
+        "usuario_usuario": usuario.usuario,
+        "usuario_nombre": persona.nombre_completo,
+        "usuario_tipo_persona": persona.tipo_persona.value,
+        "accion": item.accion.value,
+        "estado_anterior": item.estado_anterior,
+        "estado_nuevo": item.estado_nuevo,
+        "observaciones": item.observaciones,
+        "fecha_hora": item.fecha_hora.isoformat() + "Z"
+    }
+
+
 @app.post("/reservas", status_code=201)
 def crear_reserva(
     datos: CrearReservaRequest,
@@ -865,6 +915,21 @@ def crear_reserva(
     )
 
     db.add(reserva)
+    # flush (sin commit todavia) para que reserva.id quede asignado y se
+    # pueda usar como referencia en el historial, dentro de la misma
+    # transaccion.
+    db.flush()
+
+    registrar_historial(
+        db,
+        reserva,
+        solicitante.id,
+        AccionHistorial.CREACION,
+        None,
+        EstadoReserva.PENDIENTE.value,
+        datos.motivo
+    )
+
     db.commit()
     db.refresh(reserva)
 
@@ -949,9 +1014,23 @@ def evaluar_reserva(
                 )
             )
 
+    estado_anterior = reserva.estado.value
+
     reserva.estado = datos.estado
     reserva.observacion_administrativa = datos.observacion_administrativa
     reserva.responsable_id = admin.id
+
+    registrar_historial(
+        db,
+        reserva,
+        admin.id,
+        AccionHistorial.APROBACION
+        if datos.estado == EstadoReserva.APROBADA
+        else AccionHistorial.RECHAZO,
+        estado_anterior,
+        datos.estado.value,
+        datos.observacion_administrativa
+    )
 
     db.commit()
     db.refresh(reserva)
@@ -988,6 +1067,7 @@ def listar_mis_reservas(
 @app.patch("/reservas/{reserva_id}/cancelar")
 def cancelar_reserva(
     reserva_id: int,
+    datos: CancelarReservaRequest,
     db: Session = Depends(get_db),
     sesion: Sesion = Depends(sesion_valida)
 ):
@@ -1016,7 +1096,19 @@ def cancelar_reserva(
     # El solicitante cancela su propia solicitud: no interviene ningun
     # administrador, por eso no se toca responsable_id ni
     # observacion_administrativa.
+    estado_anterior = reserva.estado.value
+
     reserva.estado = EstadoReserva.CANCELADA
+
+    registrar_historial(
+        db,
+        reserva,
+        sesion.usuario.id,
+        AccionHistorial.CANCELACION,
+        estado_anterior,
+        EstadoReserva.CANCELADA.value,
+        datos.motivo_cancelacion
+    )
 
     db.commit()
     db.refresh(reserva)
@@ -1030,6 +1122,18 @@ def cancelar_reserva(
         "mensaje": "Solicitud cancelada correctamente",
         **representar_reserva(reserva)
     }
+
+
+@app.get("/historial")
+def listar_historial(
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    historial = db.query(HistorialCambio).order_by(
+        HistorialCambio.id.desc()
+    ).all()
+
+    return [representar_historial(item) for item in historial]
 
 
 def minutos_restantes(hasta: datetime) -> int:
