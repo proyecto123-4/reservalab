@@ -2,6 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -22,6 +23,7 @@ from auth import (
     sesion_valida,
     sesion_actual,
     solo_admin,
+    usuario_actual,
     crear_sesion,
     ahora_utc,
 )
@@ -81,8 +83,6 @@ app.add_middleware(
 )
 
 Base.metadata.create_all(bind=engine)
-
-import user
 
 
 @app.exception_handler(ErrorCampo)
@@ -1064,6 +1064,36 @@ def listar_mis_reservas(
     ).order_by(Reserva.id).all()
 
     return [representar_reserva(reserva) for reserva in reservas]
+
+
+@app.get("/dashboard/metricas")
+def obtener_metricas_dashboard(
+    db: Session = Depends(get_db),
+    usuario: Usuario = Depends(usuario_actual)
+):
+    # Administrador: metricas de todas las reservas del sistema.
+    # Solicitante: metricas solo de sus propias reservas.
+    consulta = db.query(Reserva)
+
+    if usuario.rol != RolUsuario.ADMINISTRADOR:
+        consulta = consulta.filter(Reserva.solicitante_id == usuario.id)
+
+    conteos_por_estado = dict(
+        consulta.with_entities(
+            Reserva.estado, func.count(Reserva.id)
+        ).group_by(Reserva.estado).all()
+    )
+
+    def contar(estado: EstadoReserva) -> int:
+        return conteos_por_estado.get(estado, 0)
+
+    return {
+        "total": sum(conteos_por_estado.values()),
+        "pendientes": contar(EstadoReserva.PENDIENTE),
+        "aprobadas": contar(EstadoReserva.APROBADA),
+        "canceladas": contar(EstadoReserva.CANCELADA),
+        "finalizadas": contar(EstadoReserva.FINALIZADA),
+    }
 
 
 @app.patch("/reservas/{reserva_id}/cancelar")

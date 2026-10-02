@@ -1146,8 +1146,9 @@ class MetricaDashboard {
   final IconData icon;
   final String titulo;
   final String detalle;
+  final String clave;
 
-  const MetricaDashboard(this.icon, this.titulo, this.detalle);
+  const MetricaDashboard(this.icon, this.titulo, this.detalle, this.clave);
 }
 
 class PanelPrincipalPage extends StatefulWidget {
@@ -1184,10 +1185,48 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
   Map<String, dynamic>? usuarioEnEdicion;
   Map<String, dynamic>? recursoEnEdicion;
 
+  Map<String, dynamic>? valoresMetricas;
+  bool cargandoMetricas = true;
+
   String get usuario => widget.usuario;
   String get rol => widget.rol;
 
   bool get esAdministrador => rol == 'ADMINISTRADOR';
+
+  @override
+  void initState() {
+    super.initState();
+    cargarMetricas();
+  }
+
+  Future<void> cargarMetricas() async {
+    setState(() {
+      cargandoMetricas = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.get('/dashboard/metricas');
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          valoresMetricas = decodificar(respuesta.body) as Map<String, dynamic>?;
+          cargandoMetricas = false;
+        });
+      } else {
+        setState(() {
+          cargandoMetricas = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargandoMetricas = false;
+      });
+    }
+  }
 
   // Vistas que solo puede abrir un administrador. El resto (inicio y
   // reservaNueva) estan permitidas para cualquier usuario autenticado.
@@ -1215,6 +1254,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       usuarioEnEdicion = usuarioEditar;
       recursoEnEdicion = recursoEditar;
     });
+
+    if (nueva == VistaPanel.inicio) {
+      cargarMetricas();
+    }
   }
 
   bool estaSeleccionada(OpcionMenu opcion) {
@@ -1399,26 +1442,31 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
           Icons.event_note,
           'Total de reservas',
           'Historial acumulado',
+          'total',
         ),
         MetricaDashboard(
           Icons.hourglass_top,
           'Reservas pendientes',
           'Requieren revisión',
+          'pendientes',
         ),
         MetricaDashboard(
           Icons.check_circle_outline,
           'Reservas aprobadas',
           'Listas para uso',
+          'aprobadas',
         ),
         MetricaDashboard(
           Icons.cancel_outlined,
           'Reservas canceladas',
           'Fuera de término',
+          'canceladas',
         ),
         MetricaDashboard(
           Icons.task_alt,
           'Reservas finalizadas',
           'Ciclo completado',
+          'finalizadas',
         ),
       ];
     }
@@ -1428,28 +1476,41 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         Icons.event_note,
         'Mis reservas',
         'Historial acumulado',
+        'total',
       ),
       MetricaDashboard(
         Icons.hourglass_top,
         'Mis reservas pendientes',
         'Esperando respuesta',
+        'pendientes',
       ),
       MetricaDashboard(
         Icons.check_circle_outline,
         'Mis reservas aprobadas',
         'Listas para uso',
+        'aprobadas',
       ),
       MetricaDashboard(
         Icons.cancel_outlined,
         'Mis reservas canceladas',
         'Fuera de término',
+        'canceladas',
       ),
       MetricaDashboard(
         Icons.task_alt,
         'Mis reservas finalizadas',
         'Ciclo completado',
+        'finalizadas',
       ),
     ];
+  }
+
+  String valorMetrica(MetricaDashboard metrica) {
+    final valor = valoresMetricas?[metrica.clave];
+
+    if (valor == null) return '—';
+
+    return valor.toString();
   }
 
   Widget menuUsuario(BuildContext context, {bool mostrarNombre = true}) {
@@ -1853,13 +1914,22 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               ],
             ),
             const SizedBox(height: 16),
-            const Text(
-              '—',
-              style: TextStyle(
-                fontSize: 48,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            cargandoMetricas
+                ? const SizedBox(
+                    height: 48,
+                    width: 48,
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    ),
+                  )
+                : Text(
+                    valorMetrica(metrica),
+                    style: const TextStyle(
+                      fontSize: 48,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
             const SizedBox(height: 8),
             Text(
               metrica.detalle,
@@ -1892,7 +1962,11 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
           metrica.titulo,
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
-        subtitle: Text('— · ${metrica.detalle}'),
+        subtitle: Text(
+          cargandoMetricas
+              ? 'Cargando… · ${metrica.detalle}'
+              : '${valorMetrica(metrica)} · ${metrica.detalle}',
+        ),
       ),
     );
   }
@@ -1976,11 +2050,17 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
-                  Icon(Icons.info_outline, color: colores.primary),
-                  const SizedBox(width: 12),
+                  IconButton(
+                    icon: const Icon(Icons.refresh),
+                    tooltip: 'Actualizar métricas',
+                    onPressed: cargandoMetricas ? null : cargarMetricas,
+                  ),
+                  const SizedBox(width: 4),
                   Expanded(
                     child: Text(
-                      'Las métricas mostrarán datos reales cuando el módulo de reservas esté implementado. Mientras tanto se muestran como "—".',
+                      esAdministrador
+                          ? 'Datos reales del sistema, calculados en el momento.'
+                          : 'Datos reales de tus reservas, calculados en el momento.',
                       style: TextStyle(color: colores.onSurfaceVariant),
                     ),
                   ),
