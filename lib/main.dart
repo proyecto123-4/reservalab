@@ -1366,13 +1366,9 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
           'Reservas',
           Icons.calendar_month,
           [
-            OpcionMenu(
-              icon: Icons.event_available,
-              titulo: 'Solicitud de reservas',
-              descripcion: 'Registro de una nueva solicitud de reserva.',
-              clave: 'reservaNueva',
-              accion: () => abrirVista(VistaPanel.reservaNueva),
-            ),
+            // "Solicitud de reservas" (reservaNueva) es exclusivo del rol
+            // SOLICITANTE: el administrador no solicita reservas, solo las
+            // evalua. Ver menuSegunRol para SOLICITANTE, mas abajo.
             OpcionMenu(
               icon: Icons.pending_actions,
               titulo: 'Estado de reservas',
