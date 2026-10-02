@@ -2,7 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -120,6 +120,18 @@ app.add_middleware(
 )
 
 Base.metadata.create_all(bind=engine)
+
+# create_all() solo crea las tablas y los tipos ENUM de Postgres que
+# todavia no existen: si el tipo "accion_historial" ya existia de un
+# despliegue anterior (con CREACION/APROBACION/RECHAZO/CANCELACION),
+# create_all() NO le agrega el valor nuevo CORRECCION por su cuenta.
+# Sin este bloque, cualquier intento de corregir una decision rompe en
+# el commit con un error de Postgres (valor invalido para el enum).
+# "IF NOT EXISTS" hace que sea seguro correrlo en cada arranque.
+with engine.begin() as conexion:
+    conexion.execute(
+        text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'CORRECCION'")
+    )
 
 
 @app.exception_handler(ErrorCampo)
