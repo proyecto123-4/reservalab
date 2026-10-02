@@ -35,7 +35,7 @@ from validaciones import (
     validar_password,
 )
 
-from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
+import httpx
 from dotenv import load_dotenv
 import os
 
@@ -52,21 +52,58 @@ INACTIVIDAD_MINUTOS = int(os.getenv("INACTIVIDAD_MINUTOS", 5))
 if SIMULAR_FALLO_REGISTRO:
     print("MODO DEMOSTRACION: se simulara un fallo al registrar usuarios")
 
-print("MAIL_USERNAME:", os.getenv("MAIL_USERNAME"))
-print("MAIL_FROM:", os.getenv("MAIL_FROM"))
-print("MAIL_PASSWORD CARGADA:", bool(os.getenv("MAIL_PASSWORD")))
-print("LONGITUD PASSWORD:", len(os.getenv("MAIL_PASSWORD", "")))
+# Envio de correo via la API HTTP de Brevo (https://api.brevo.com), en
+# lugar de SMTP: Render bloquea el trafico saliente a los puertos SMTP
+# (25, 465, 587) en los Web Services del plan gratuito, asi que una
+# conexion SMTP directa (smtp.gmail.com:587, como se usaba antes con
+# fastapi_mail) se queda colgada y nunca llega a destino. La API de
+# Brevo viaja por HTTPS (puerto 443), que no esta bloqueado.
+BREVO_API_KEY = os.getenv("BREVO_API_KEY")
+MAIL_FROM = os.getenv("MAIL_FROM")
+MAIL_FROM_NOMBRE = os.getenv("MAIL_FROM_NOMBRE", "ReservaLab")
 
-conf = ConnectionConfig(
-    MAIL_USERNAME=os.getenv("MAIL_USERNAME"),
-    MAIL_PASSWORD=os.getenv("MAIL_PASSWORD"),
-    MAIL_FROM=os.getenv("MAIL_FROM"),
-    MAIL_PORT=int(os.getenv("MAIL_PORT", 587)),
-    MAIL_SERVER=os.getenv("MAIL_SERVER"),
-    MAIL_STARTTLS=os.getenv("MAIL_STARTTLS", "True") == "True",
-    MAIL_SSL_TLS=os.getenv("MAIL_SSL_TLS", "False") == "True",
-    USE_CREDENTIALS=True,
-)
+print("BREVO_API_KEY CARGADA:", bool(BREVO_API_KEY))
+print("MAIL_FROM:", MAIL_FROM)
+
+
+async def enviar_correo(destinatario: str, asunto: str, texto: str) -> None:
+    if not BREVO_API_KEY or not MAIL_FROM:
+        print(
+            "[CORREO] BREVO_API_KEY o MAIL_FROM no configurados: "
+            "no se envio el correo (solo se registra en el log)."
+        )
+        print(f"[CORREO] Para: {destinatario} | Asunto: {asunto}\n{texto}")
+        return
+
+    try:
+        async with httpx.AsyncClient(timeout=10) as cliente:
+            respuesta = await cliente.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": BREVO_API_KEY,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "sender": {
+                        "name": MAIL_FROM_NOMBRE,
+                        "email": MAIL_FROM,
+                    },
+                    "to": [{"email": destinatario}],
+                    "subject": asunto,
+                    "textContent": texto,
+                },
+            )
+
+        if respuesta.status_code >= 400:
+            print(
+                f"[CORREO] Brevo respondio {respuesta.status_code}: "
+                f"{respuesta.text}"
+            )
+    except httpx.HTTPError as error:
+        # No se interrumpe el flujo por un fallo de envio: el codigo de
+        # recuperacion ya quedo guardado en la base de datos.
+        print(f"[CORREO] No se pudo conectar con la API de Brevo: {error}")
 
 app = FastAPI(
     title="ReservaLab API",
@@ -1396,11 +1433,7 @@ async def recuperar_password(
 
     db.commit()
 
-    mensaje = MessageSchema(
-        subject="Recuperación de contraseña - ReservaLab",
-        recipients=[usuario.email],
-        body=f"""
-Hola {usuario.usuario},
+    texto_correo = f"""Hola {usuario.usuario},
 
 Se solicitó un cambio de contraseña para tu cuenta de ReservaLab.
 
@@ -1414,13 +1447,13 @@ Si no solicitaste este cambio, podés ignorar este correo.
 
 Saludos,
 Equipo ReservaLab
-""",
-        subtype="plain"
+"""
+
+    await enviar_correo(
+        usuario.email,
+        "Recuperación de contraseña - ReservaLab",
+        texto_correo,
     )
-
-    fm = FastMail(conf)
-
-    await fm.send_message(mensaje)
 
     return {
         "mensaje": "Se ha enviado un código de recuperación al correo asociado a la cuenta."
