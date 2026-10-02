@@ -5769,6 +5769,20 @@ class _GestionEstadoReservasPageState
       );
     }
 
+    // Reserva ya aprobada o rechazada, pero todavia no llego su hora de
+    // inicio: el backend permite corregir la decision (ver campo
+    // "puede_corregir"). Reutiliza el mismo dialogo de evaluacion, que
+    // se adapta solo cuando detecta que la reserva ya tiene una
+    // decision tomada.
+    final puedeCorregir = reserva['puede_corregir'] == true;
+
+    if (puedeCorregir) {
+      return OutlinedButton(
+        onPressed: () => abrirEvaluar(Map<String, dynamic>.from(reserva)),
+        child: const Text('Corregir'),
+      );
+    }
+
     return OutlinedButton(
       onPressed: () => abrirDetalles(Map<String, dynamic>.from(reserva)),
       child: const Text('Detalles'),
@@ -6089,10 +6103,27 @@ class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
     super.dispose();
   }
 
+  // Si la reserva que llega ya tiene una decision tomada (APROBADA o
+  // RECHAZADA), este dialogo pasa a modo "corregir" en vez de "evaluar
+  // por primera vez". El backend solo lo permite mientras la reserva
+  // no haya llegado a su hora de inicio (ver "puede_corregir").
+  bool get esCorreccion =>
+      widget.reserva['estado'] == 'APROBADA' ||
+      widget.reserva['estado'] == 'RECHAZADA';
+
   Future<void> resolver(String estado) async {
-    if (estado == 'RECHAZADA' && observacionController.text.trim().isEmpty) {
+    final faltaObservacion = observacionController.text.trim().isEmpty;
+
+    if (estado == 'RECHAZADA' && faltaObservacion) {
       setState(() {
         errorObservacion = 'Indica el motivo del rechazo.';
+      });
+      return;
+    }
+
+    if (esCorreccion && faltaObservacion) {
+      setState(() {
+        errorObservacion = 'Indica el motivo de la corrección.';
       });
       return;
     }
@@ -6123,9 +6154,13 @@ class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
       if (respuesta.statusCode == 200) {
         mostrarMensaje(
           context,
-          estado == 'APROBADA'
-              ? 'Solicitud aprobada correctamente'
-              : 'Solicitud rechazada correctamente',
+          esCorreccion
+              ? (estado == 'APROBADA'
+                    ? 'Corrección registrada: la solicitud ahora está aprobada'
+                    : 'Corrección registrada: la solicitud ahora está rechazada')
+              : (estado == 'APROBADA'
+                    ? 'Solicitud aprobada correctamente'
+                    : 'Solicitud rechazada correctamente'),
         );
 
         Navigator.pop(context, true);
@@ -6171,7 +6206,9 @@ class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
     return PopScope(
       canPop: false,
       child: AlertDialog(
-      title: const Text('Evaluar solicitud de reserva'),
+      title: Text(
+        esCorreccion ? 'Corregir decisión' : 'Evaluar solicitud de reserva',
+      ),
       content: SizedBox(
         width: 480,
         child: SingleChildScrollView(
@@ -6179,6 +6216,48 @@ class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (esCorreccion) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colores.secondaryContainer.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Esta solicitud ya fue '
+                        '${reserva['estado'] == 'APROBADA' ? 'aprobada' : 'rechazada'}.',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Podés corregir esa decisión porque todavía no '
+                        'llegó la hora de inicio de la reserva. Al '
+                        'confirmar, se va a registrar como una '
+                        'corrección en el historial de cambios.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colores.onSurfaceVariant,
+                        ),
+                      ),
+                      if ((reserva['observacion_administrativa'] ?? '')
+                          .toString()
+                          .isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Observación anterior: '
+                          '"${reserva['observacion_administrativa']}"',
+                          style: const TextStyle(fontStyle: FontStyle.italic),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               Text(
                 'Revisión técnica y decisión administrativa para la '
                 'asignación del recurso.',
@@ -6250,7 +6329,9 @@ class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
                 enabled: !cargando,
                 decoration: InputDecoration(
                   labelText: 'Observación administrativa / Motivo de decisión',
-                  helperText: 'Obligatoria solo si rechazás la solicitud.',
+                  helperText: esCorreccion
+                      ? 'Obligatoria: explicá el motivo de la corrección.'
+                      : 'Obligatoria solo si rechazás la solicitud.',
                   border: const OutlineInputBorder(),
                   errorText: errorObservacion,
                 ),
@@ -6271,21 +6352,29 @@ class _EvaluarReservaDialogState extends State<EvaluarReservaDialog> {
           onPressed: cargando ? null : () => Navigator.pop(context, false),
           child: const Text('Cancelar / Cerrar'),
         ),
-        OutlinedButton(
-          onPressed: cargando ? null : () => resolver('RECHAZADA'),
-          style: OutlinedButton.styleFrom(foregroundColor: colores.error),
-          child: const Text('Rechazar'),
-        ),
-        FilledButton(
-          onPressed: cargando ? null : () => resolver('APROBADA'),
-          child: cargando
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Text('Aprobar solicitud'),
-        ),
+        // En una evaluacion normal se muestran los dos botones. En una
+        // correccion, la solicitud ya tiene un estado, asi que solo
+        // tiene sentido ofrecer el estado contrario (el backend
+        // rechaza con error si se manda el mismo estado que ya tiene).
+        if (!esCorreccion || reserva['estado'] != 'RECHAZADA')
+          OutlinedButton(
+            onPressed: cargando ? null : () => resolver('RECHAZADA'),
+            style: OutlinedButton.styleFrom(foregroundColor: colores.error),
+            child: Text(esCorreccion ? 'Corregir a rechazada' : 'Rechazar'),
+          ),
+        if (!esCorreccion || reserva['estado'] != 'APROBADA')
+          FilledButton(
+            onPressed: cargando ? null : () => resolver('APROBADA'),
+            child: cargando
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(
+                    esCorreccion ? 'Corregir a aprobada' : 'Aprobar solicitud',
+                  ),
+          ),
       ],
       ),
     );
@@ -7819,6 +7908,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'APROBACION': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
     'RECHAZO': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELACION': (Color(0xFFE7E7E7), Color(0xFF555555)),
+    'CORRECCION': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
   };
 
   static const Map<String, String> _etiquetaAccion = {
@@ -7826,6 +7916,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'APROBACION': 'Aprobación',
     'RECHAZO': 'Rechazo',
     'CANCELACION': 'Cancelación',
+    'CORRECCION': 'Corrección',
   };
 
   static const Map<String, (Color, Color)> _coloresEstado = {
@@ -8319,6 +8410,11 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
           label: Text('Creaciones ${contar('CREACION')}'),
           selected: accionSeleccionada == 'CREACION',
           onSelected: (_) => setState(() => accionSeleccionada = 'CREACION'),
+        ),
+        ChoiceChip(
+          label: Text('Correcciones ${contar('CORRECCION')}'),
+          selected: accionSeleccionada == 'CORRECCION',
+          onSelected: (_) => setState(() => accionSeleccionada = 'CORRECCION'),
         ),
       ],
     );

@@ -12,6 +12,11 @@ class AccionHistorial(str, enum.Enum):
     APROBACION = "APROBACION"
     RECHAZO = "RECHAZO"
     CANCELACION = "CANCELACION"
+    # El administrador revierte una aprobacion/rechazo ya tomado (por
+    # ejemplo, aprobo por error y corrige a rechazada, o al reves).
+    # Solo es posible mientras la reserva todavia no llego a su hora de
+    # inicio; ver ventana_correccion_abierta() en main.py.
+    CORRECCION = "CORRECCION"
 
 
 class HistorialCambio(Base):

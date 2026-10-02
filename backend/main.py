@@ -815,6 +815,17 @@ def cambiar_estado_recurso(
     }
 
 
+def ventana_correccion_abierta(reserva: Reserva) -> bool:
+    """
+    Una aprobacion o un rechazo se puede corregir (revertir al estado
+    contrario) solo mientras la reserva todavia no llego a su hora de
+    inicio. Una vez que arranco el horario reservado ya no tiene sentido
+    revertir la decision.
+    """
+    limite = datetime.combine(reserva.fecha, reserva.hora_inicio)
+    return datetime.now() < limite
+
+
 def representar_reserva(reserva: Reserva) -> dict:
     solicitante = reserva.solicitante
     persona = solicitante.persona
@@ -840,6 +851,14 @@ def representar_reserva(reserva: Reserva) -> dict:
         "observacion_administrativa": reserva.observacion_administrativa,
         "responsable_usuario": (
             reserva.responsable.usuario if reserva.responsable else None
+        ),
+        # True si esta reserva ya fue aprobada o rechazada pero el
+        # administrador todavia puede corregir esa decision (ver
+        # ventana_correccion_abierta). El frontend usa este campo para
+        # decidir si muestra el boton de "Corregir decision".
+        "puede_corregir": (
+            reserva.estado in (EstadoReserva.APROBADA, EstadoReserva.RECHAZADA)
+            and ventana_correccion_abierta(reserva)
         )
     }
 
@@ -1011,16 +1030,43 @@ def evaluar_reserva(
             detail="Reserva no encontrada"
         )
 
-    if reserva.estado != EstadoReserva.PENDIENTE:
+    # Una reserva CANCELADA o FINALIZADA ya cerro su ciclo de vida y no se
+    # puede tocar. PENDIENTE es la evaluacion normal. APROBADA/RECHAZADA
+    # significa que ya fue evaluada antes: solo se permite seguir si es
+    # para corregir esa decision (es_correccion).
+    es_correccion = reserva.estado in (
+        EstadoReserva.APROBADA, EstadoReserva.RECHAZADA
+    )
+
+    if reserva.estado not in (
+        EstadoReserva.PENDIENTE,
+        EstadoReserva.APROBADA,
+        EstadoReserva.RECHAZADA
+    ):
         raise HTTPException(
             status_code=400,
-            detail="Esta solicitud ya fue evaluada anteriormente"
+            detail="Esta solicitud no se puede evaluar ni corregir"
+        )
+
+    if es_correccion and not ventana_correccion_abierta(reserva):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No se puede corregir: la hora de inicio de la reserva "
+                "ya pasó."
+            )
         )
 
     if datos.estado not in (EstadoReserva.APROBADA, EstadoReserva.RECHAZADA):
         raise HTTPException(
             status_code=400,
             detail="El estado de la evaluación debe ser APROBADA o RECHAZADA"
+        )
+
+    if es_correccion and datos.estado == reserva.estado:
+        raise HTTPException(
+            status_code=400,
+            detail="La solicitud ya se encuentra en ese estado"
         )
 
     if (
@@ -1032,9 +1078,19 @@ def evaluar_reserva(
             "Indica el motivo del rechazo"
         )
 
+    # Al corregir (en cualquiera de los dos sentidos) siempre hay que
+    # explicar por que se revierte la decision anterior, aunque al
+    # aprobar por primera vez la observacion sea opcional.
+    if es_correccion and not datos.observacion_administrativa:
+        raise ErrorCampo(
+            "observacion_administrativa",
+            "Indica el motivo de la corrección"
+        )
+
     if datos.estado == EstadoReserva.APROBADA:
         # Vuelve a chequear la superposicion: puede haber otra solicitud
-        # que se aprobo despues de que esta se creo.
+        # que se aprobo despues de que esta se creo (o mientras esta
+        # estaba rechazada, si es una correccion).
         superposicion = db.query(Reserva).filter(
             Reserva.id != reserva.id,
             Reserva.recurso_id == reserva.recurso_id,
@@ -1059,13 +1115,18 @@ def evaluar_reserva(
     reserva.observacion_administrativa = datos.observacion_administrativa
     reserva.responsable_id = admin.id
 
+    if es_correccion:
+        accion = AccionHistorial.CORRECCION
+    elif datos.estado == EstadoReserva.APROBADA:
+        accion = AccionHistorial.APROBACION
+    else:
+        accion = AccionHistorial.RECHAZO
+
     registrar_historial(
         db,
         reserva,
         admin.id,
-        AccionHistorial.APROBACION
-        if datos.estado == EstadoReserva.APROBADA
-        else AccionHistorial.RECHAZO,
+        accion,
         estado_anterior,
         datos.estado.value,
         datos.observacion_administrativa
@@ -1075,15 +1136,24 @@ def evaluar_reserva(
     db.refresh(reserva)
 
     print(
-        f"[RESERVA] {admin.usuario} {datos.estado.value.lower()} la "
-        f"reserva #{reserva.id} ({reserva.recurso.codigo_inventario})"
+        f"[RESERVA] {admin.usuario} "
+        f"{'corrigio la decision sobre' if es_correccion else 'evaluo'} "
+        f"la reserva #{reserva.id} -> {datos.estado.value} "
+        f"({reserva.recurso.codigo_inventario})"
     )
 
-    mensaje = (
-        "Solicitud aprobada correctamente"
-        if datos.estado == EstadoReserva.APROBADA
-        else "Solicitud rechazada correctamente"
-    )
+    if es_correccion:
+        mensaje = (
+            "Corrección registrada: la solicitud ahora está aprobada"
+            if datos.estado == EstadoReserva.APROBADA
+            else "Corrección registrada: la solicitud ahora está rechazada"
+        )
+    else:
+        mensaje = (
+            "Solicitud aprobada correctamente"
+            if datos.estado == EstadoReserva.APROBADA
+            else "Solicitud rechazada correctamente"
+        )
 
     return {
         "mensaje": mensaje,
