@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:html' as html;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1174,6 +1175,7 @@ enum VistaPanel {
   reservaNueva,
   estadoReservas,
   misReservas,
+  reporteReservas,
 }
 
 class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
@@ -1196,6 +1198,7 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
     VistaPanel.recursoNuevo,
     VistaPanel.recursoEditar,
     VistaPanel.estadoReservas,
+    VistaPanel.reporteReservas,
   };
 
   void abrirVista(
@@ -1235,6 +1238,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
 
     if (opcion.clave == 'misReservas') {
       return vista == VistaPanel.misReservas;
+    }
+
+    if (opcion.clave == 'reporteReservas') {
+      return vista == VistaPanel.reporteReservas;
     }
 
     return false;
@@ -1327,7 +1334,7 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
             ),
           ],
         ),
-        const SeccionMenu(
+        SeccionMenu(
           'Reportes',
           Icons.bar_chart,
           [
@@ -1335,8 +1342,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               icon: Icons.assessment,
               titulo: 'Reporte de reservas',
               descripcion: 'Reportes por fecha, recurso y estado de reserva.',
+              clave: 'reporteReservas',
+              accion: () => abrirVista(VistaPanel.reporteReservas),
             ),
-            OpcionMenu(
+            const OpcionMenu(
               icon: Icons.history,
               titulo: 'Historial de cambios',
               descripcion:
@@ -1573,6 +1582,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         return 'Estado de reservas';
       case VistaPanel.misReservas:
         return 'Mis reservas';
+      case VistaPanel.reporteReservas:
+        return 'Reporte de reservas';
       case VistaPanel.inicio:
         return 'ReservaLab';
     }
@@ -1597,6 +1608,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       case VistaPanel.estadoReservas:
         return 'ReservaLab';
       case VistaPanel.misReservas:
+        return 'ReservaLab';
+      case VistaPanel.reporteReservas:
         return 'ReservaLab';
       case VistaPanel.inicio:
         return null;
@@ -2025,6 +2038,10 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       case VistaPanel.misReservas:
         return const MisReservasPage(
           key: ValueKey('mis-reservas'),
+        );
+      case VistaPanel.reporteReservas:
+        return const ReporteReservasPage(
+          key: ValueKey('reporte-reservas'),
         );
       case VistaPanel.inicio:
         return contenido(context, esEscritorio);
@@ -6869,6 +6886,769 @@ class _MisReservasPageState extends State<MisReservasPage> {
               filtros(context),
               const SizedBox(height: 20),
               cuerpoLista(context, esTabla),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class ReporteReservasPage extends StatefulWidget {
+  const ReporteReservasPage({super.key});
+
+  @override
+  State<ReporteReservasPage> createState() => _ReporteReservasPageState();
+}
+
+class _ReporteReservasPageState extends State<ReporteReservasPage> {
+  static const TextStyle estiloEncabezado = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.3,
+  );
+
+  static const Map<String, (Color, Color)> _coloresEstado = {
+    'PENDIENTE': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
+    'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
+    'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
+    'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
+    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+  };
+
+  final recursoController = TextEditingController();
+
+  List<dynamic> reservas = [];
+  bool cargando = true;
+
+  DateTime? fechaDesde;
+  DateTime? fechaHasta;
+  String recursoBuscado = '';
+  String estadoSeleccionado = 'TODOS';
+
+  @override
+  void initState() {
+    super.initState();
+    cargarReservas();
+  }
+
+  @override
+  void dispose() {
+    recursoController.dispose();
+    super.dispose();
+  }
+
+  Future<void> cargarReservas() async {
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.get('/reservas');
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          reservas = decodificar(respuesta.body) as List<dynamic>;
+          cargando = false;
+        });
+      } else {
+        setState(() {
+          cargando = false;
+        });
+
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudieron cargar las reservas',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  String _dosDigitos(int valor) => valor.toString().padLeft(2, '0');
+
+  String formatearFechaApi(DateTime valor) {
+    return '${valor.year.toString().padLeft(4, '0')}-'
+        '${_dosDigitos(valor.month)}-${_dosDigitos(valor.day)}';
+  }
+
+  String formatearFechaVisible(DateTime valor) {
+    return '${_dosDigitos(valor.day)}/${_dosDigitos(valor.month)}/${valor.year}';
+  }
+
+  Future<void> seleccionarFechaDesde() async {
+    final hoy = DateTime.now();
+
+    final seleccionada = await showDatePicker(
+      context: context,
+      initialDate: fechaDesde ?? DateTime(hoy.year, hoy.month, hoy.day),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(hoy.year + 1, hoy.month, hoy.day),
+    );
+
+    if (seleccionada == null) return;
+
+    setState(() {
+      fechaDesde = seleccionada;
+    });
+  }
+
+  Future<void> seleccionarFechaHasta() async {
+    final hoy = DateTime.now();
+
+    final seleccionada = await showDatePicker(
+      context: context,
+      initialDate: fechaHasta ?? DateTime(hoy.year, hoy.month, hoy.day),
+      firstDate: DateTime(2020),
+      lastDate: DateTime(hoy.year + 1, hoy.month, hoy.day),
+    );
+
+    if (seleccionada == null) return;
+
+    setState(() {
+      fechaHasta = seleccionada;
+    });
+  }
+
+  void limpiarFiltros() {
+    recursoController.clear();
+
+    setState(() {
+      fechaDesde = null;
+      fechaHasta = null;
+      recursoBuscado = '';
+      estadoSeleccionado = 'TODOS';
+    });
+  }
+
+  List<dynamic> get reservasFiltradas {
+    final texto = recursoBuscado.trim().toLowerCase();
+
+    final lista = reservas.where((reserva) {
+      if (estadoSeleccionado != 'TODOS' &&
+          reserva['estado'] != estadoSeleccionado) {
+        return false;
+      }
+
+      final fechaReserva = (reserva['fecha'] ?? '').toString();
+
+      if (fechaDesde != null &&
+          fechaReserva.compareTo(formatearFechaApi(fechaDesde!)) < 0) {
+        return false;
+      }
+
+      if (fechaHasta != null &&
+          fechaReserva.compareTo(formatearFechaApi(fechaHasta!)) > 0) {
+        return false;
+      }
+
+      if (texto.isNotEmpty) {
+        final nombreRecurso =
+            (reserva['recurso_nombre'] ?? '').toString().toLowerCase();
+
+        if (!nombreRecurso.contains(texto)) return false;
+      }
+
+      return true;
+    }).toList();
+
+    lista.sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
+
+    return lista;
+  }
+
+  String _escaparCsv(String valor) {
+    if (valor.contains(',') || valor.contains('"') || valor.contains('\n')) {
+      return '"${valor.replaceAll('"', '""')}"';
+    }
+
+    return valor;
+  }
+
+  void exportarCsv() {
+    final lista = reservasFiltradas;
+
+    if (lista.isEmpty) {
+      mostrarMensaje(
+        context,
+        'No hay registros para exportar con los filtros aplicados',
+      );
+      return;
+    }
+
+    final filas = <List<String>>[
+      [
+        'Codigo',
+        'Recurso',
+        'Ubicacion',
+        'Solicitante',
+        'Email',
+        'Fecha',
+        'Hora inicio',
+        'Hora fin',
+        'Estado',
+        'Proposito',
+      ],
+      for (final reserva in lista)
+        [
+          '${reserva['id']}',
+          (reserva['recurso_nombre'] ?? '').toString(),
+          (reserva['recurso_ubicacion'] ?? '').toString(),
+          (reserva['solicitante_nombre'] ?? '').toString(),
+          (reserva['solicitante_email'] ?? '').toString(),
+          formatearFechaIso((reserva['fecha'] ?? '').toString()),
+          (reserva['hora_inicio'] ?? '').toString(),
+          (reserva['hora_fin'] ?? '').toString(),
+          (reserva['estado'] ?? '').toString(),
+          (reserva['motivo'] ?? '').toString(),
+        ],
+    ];
+
+    final contenido =
+        filas.map((fila) => fila.map(_escaparCsv).join(',')).join('\r\n');
+
+    // El BOM al inicio hace que Excel reconozca los acentos correctamente.
+    final bytes = utf8.encode('﻿$contenido');
+    final blob = html.Blob([bytes], 'text/csv;charset=utf-8');
+    final url = html.Url.createObjectUrlFromBlob(blob);
+
+    html.AnchorElement(href: url)
+      ..setAttribute(
+        'download',
+        'reporte_reservas_${DateTime.now().millisecondsSinceEpoch}.csv',
+      )
+      ..click();
+
+    html.Url.revokeObjectUrl(url);
+
+    mostrarMensaje(context, 'Reporte exportado correctamente');
+  }
+
+  Widget chipEstadoReserva(String estado) {
+    final (fondo, texto) = _coloresEstado[estado] ??
+        (const Color(0xFFE7E7E7), const Color(0xFF555555));
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: fondo,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        estado,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.4,
+          color: texto,
+        ),
+      ),
+    );
+  }
+
+  Widget encabezado(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    final titulo = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Reporte de reservas',
+          style: TextStyle(
+            fontSize: amplio ? 34 : 26,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+        if (amplio) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Consulta y exportación de reportes detallados del sistema.',
+            style: TextStyle(fontSize: 15, color: colores.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
+
+    final botonExportar = FilledButton.icon(
+      onPressed: exportarCsv,
+      icon: const Icon(Icons.download),
+      label: const Text('Exportar a CSV'),
+    );
+
+    if (amplio) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: titulo),
+          const SizedBox(width: 16),
+          botonExportar,
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        titulo,
+        const SizedBox(height: 16),
+        botonExportar,
+      ],
+    );
+  }
+
+  Widget tarjetaFiltros(BuildContext context, bool amplio) {
+    final colores = Theme.of(context).colorScheme;
+
+    final campoFechaDesde = InkWell(
+      onTap: seleccionarFechaDesde,
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'Fecha desde',
+          border: OutlineInputBorder(),
+          suffixIcon: Icon(Icons.calendar_today_outlined),
+        ),
+        child: Text(
+          fechaDesde == null ? 'Sin definir' : formatearFechaVisible(fechaDesde!),
+        ),
+      ),
+    );
+
+    final campoFechaHasta = InkWell(
+      onTap: seleccionarFechaHasta,
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'Fecha hasta',
+          border: OutlineInputBorder(),
+          suffixIcon: Icon(Icons.calendar_today_outlined),
+        ),
+        child: Text(
+          fechaHasta == null ? 'Sin definir' : formatearFechaVisible(fechaHasta!),
+        ),
+      ),
+    );
+
+    final campoRecurso = TextField(
+      controller: recursoController,
+      onChanged: (valor) {
+        setState(() {
+          recursoBuscado = valor;
+        });
+      },
+      decoration: const InputDecoration(
+        labelText: 'Nombre del recurso',
+        hintText: 'Ej. Lab 1, Proyector...',
+        prefixIcon: Icon(Icons.search),
+        border: OutlineInputBorder(),
+      ),
+    );
+
+    final campoEstado = DropdownButtonFormField<String>(
+      initialValue: estadoSeleccionado,
+      decoration: const InputDecoration(
+        labelText: 'Estado',
+        border: OutlineInputBorder(),
+      ),
+      items: const [
+        DropdownMenuItem(value: 'TODOS', child: Text('Todos los estados')),
+        DropdownMenuItem(value: 'PENDIENTE', child: Text('Pendiente')),
+        DropdownMenuItem(value: 'APROBADA', child: Text('Aprobada')),
+        DropdownMenuItem(value: 'RECHAZADA', child: Text('Rechazada')),
+        DropdownMenuItem(value: 'CANCELADA', child: Text('Cancelada')),
+        DropdownMenuItem(value: 'FINALIZADA', child: Text('Finalizada')),
+      ],
+      onChanged: (valor) {
+        if (valor == null) return;
+
+        setState(() {
+          estadoSeleccionado = valor;
+        });
+      },
+    );
+
+    final campos = amplio
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: campoFechaDesde),
+              const SizedBox(width: 12),
+              Expanded(child: campoFechaHasta),
+              const SizedBox(width: 12),
+              Expanded(flex: 2, child: campoRecurso),
+              const SizedBox(width: 12),
+              Expanded(child: campoEstado),
+            ],
+          )
+        : Column(
+            children: [
+              campoFechaDesde,
+              const SizedBox(height: 12),
+              campoFechaHasta,
+              const SizedBox(height: 12),
+              campoRecurso,
+              const SizedBox(height: 12),
+              campoEstado,
+            ],
+          );
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.tune, size: 18, color: colores.onSurfaceVariant),
+                const SizedBox(width: 8),
+                Text(
+                  'FILTROS DE BÚSQUEDA',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.6,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            campos,
+            const SizedBox(height: 16),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                TextButton(
+                  onPressed: limpiarFiltros,
+                  child: const Text('Limpiar campos'),
+                ),
+                FilledButton.icon(
+                  onPressed: () {
+                    FocusScope.of(context).unfocus();
+                    setState(() {});
+                  },
+                  icon: const Icon(Icons.filter_alt_outlined),
+                  label: const Text('Filtrar reporte'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget encabezadoListado(List<dynamic> lista) {
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
+      runSpacing: 4,
+      children: [
+        const Text(
+          'Listado detallado',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        ),
+        Text('Total de registros encontrados: ${lista.length}'),
+      ],
+    );
+  }
+
+  Widget celdaEncabezado(String texto, int flex) {
+    return Expanded(
+      flex: flex,
+      child: Text(texto, style: estiloEncabezado),
+    );
+  }
+
+  Widget filaTabla(BuildContext context, Map<String, dynamic> reserva) {
+    final colores = Theme.of(context).colorScheme;
+    final estado = (reserva['estado'] ?? '').toString();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 60,
+            child: Text(
+              '#${reserva['id']}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  (reserva['recurso_nombre'] ?? '').toString(),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  (reserva['recurso_ubicacion'] ?? '').toString(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colores.onSurfaceVariant,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  (reserva['solicitante_nombre'] ?? '').toString(),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  (reserva['solicitante_email'] ?? '').toString(),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colores.onSurfaceVariant,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text(formatearFechaIso((reserva['fecha'] ?? '').toString())),
+          ),
+          Expanded(
+            flex: 2,
+            child: Text('${reserva['hora_inicio']} - ${reserva['hora_fin']}'),
+          ),
+          Expanded(
+            flex: 2,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: chipEstadoReserva(estado),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              (reserva['motivo'] ?? '').toString(),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget tabla(BuildContext context, List<dynamic> lista) {
+    final colores = Theme.of(context).colorScheme;
+
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Container(
+            color: colores.surfaceContainerHigh,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 60,
+                  child: Text('Código', style: estiloEncabezado),
+                ),
+                celdaEncabezado('Recurso y ubicación', 3),
+                celdaEncabezado('Solicitante', 3),
+                celdaEncabezado('Fecha', 2),
+                celdaEncabezado('Horario', 2),
+                celdaEncabezado('Estado', 2),
+                celdaEncabezado('Propósito', 3),
+              ],
+            ),
+          ),
+          for (final reserva in lista) ...[
+            Divider(height: 1, color: colores.outlineVariant),
+            filaTabla(context, reserva),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget tarjetaReserva(BuildContext context, Map<String, dynamic> reserva) {
+    final colores = Theme.of(context).colorScheme;
+    final estado = (reserva['estado'] ?? '').toString();
+
+    return Card.outlined(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colores.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    '#${reserva['id']}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colores.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                chipEstadoReserva(estado),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              (reserva['recurso_nombre'] ?? '').toString(),
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+            ),
+            Text(
+              (reserva['recurso_ubicacion'] ?? '').toString(),
+              style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.person_outline,
+                  size: 14,
+                  color: colores.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '${reserva['solicitante_nombre']} · ${reserva['solicitante_email']}',
+                    style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.calendar_today_outlined,
+                  size: 14,
+                  color: colores.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text(formatearFechaIso((reserva['fecha'] ?? '').toString())),
+                const SizedBox(width: 12),
+                Icon(
+                  Icons.access_time_outlined,
+                  size: 14,
+                  color: colores.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text('${reserva['hora_inicio']} - ${reserva['hora_fin']}'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              (reserva['motivo'] ?? '').toString(),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget cuerpoLista(BuildContext context, bool esTabla, List<dynamic> lista) {
+    if (cargando) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (lista.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Center(
+          child: Text(
+            reservas.isEmpty
+                ? 'No hay reservas registradas'
+                : 'No se encontraron registros para los filtros aplicados',
+          ),
+        ),
+      );
+    }
+
+    if (esTabla) return tabla(context, lista);
+
+    return Column(
+      children: [
+        for (final reserva in lista) tarjetaReserva(context, reserva),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!SesionUsuario.activa) return const LoginPage();
+
+    return LayoutBuilder(
+      builder: (context, restricciones) {
+        final ancho = restricciones.maxWidth;
+        final amplio = ancho >= 600;
+        final esTabla = ancho >= 1000;
+        final lista = cargando ? <dynamic>[] : reservasFiltradas;
+
+        return SingleChildScrollView(
+          padding: EdgeInsets.all(amplio ? 32 : 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              encabezado(context, amplio),
+              SizedBox(height: amplio ? 24 : 16),
+              tarjetaFiltros(context, amplio),
+              const SizedBox(height: 24),
+              encabezadoListado(lista),
+              const SizedBox(height: 12),
+              cuerpoLista(context, esTabla, lista),
             ],
           ),
         );
