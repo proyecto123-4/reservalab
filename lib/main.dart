@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:html' as html;
+import 'package:file_saver/file_saver.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +9,19 @@ import 'package:http/http.dart' as http;
 import 'config.dart';
 import 'sesion.dart';
 import 'validadores.dart';
+
+Future<void> guardarCsv(String contenido, String nombre) async {
+  final bytes = Uint8List.fromList(
+    utf8.encode('\uFEFF$contenido'),
+  );
+
+  await FileSaver.instance.saveFile(
+    name: nombre,
+    bytes: bytes,
+    fileExtension: 'csv',
+    mimeType: MimeType.csv,
+  );
+}
 
 final GlobalKey<NavigatorState> navegadorKey = GlobalKey<NavigatorState>();
 
@@ -7308,7 +7321,7 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
     return valor;
   }
 
-  void exportarCsv() {
+  Future<void>  exportarCsv() async {
     final lista = reservasFiltradas;
 
     if (lista.isEmpty) {
@@ -7351,20 +7364,18 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
         filas.map((fila) => fila.map(_escaparCsv).join(',')).join('\r\n');
 
     // El BOM al inicio hace que Excel reconozca los acentos correctamente.
-    final bytes = utf8.encode('﻿$contenido');
-    final blob = html.Blob([bytes], 'text/csv;charset=utf-8');
-    final url = html.Url.createObjectUrlFromBlob(blob);
+    try {
+  await guardarCsv(
+    contenido,
+    'reporte_reservas_${DateTime.now().millisecondsSinceEpoch}',
+  );
 
-    html.AnchorElement(href: url)
-      ..setAttribute(
-        'download',
-        'reporte_reservas_${DateTime.now().millisecondsSinceEpoch}.csv',
-      )
-      ..click();
-
-    html.Url.revokeObjectUrl(url);
-
-    mostrarMensaje(context, 'Reporte exportado correctamente');
+  if (!mounted) return;
+  mostrarMensaje(context, 'Reporte exportado correctamente');
+} catch (e) {
+  if (!mounted) return;
+  mostrarMensaje(context, 'No se pudo exportar el reporte: $e');
+}
   }
 
   Widget chipEstadoReserva(String estado) {
@@ -7885,11 +7896,13 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
   }
 }
 
+
 class HistorialCambiosPage extends StatefulWidget {
   const HistorialCambiosPage({super.key});
 
   @override
-  State<HistorialCambiosPage> createState() => _HistorialCambiosPageState();
+  State<HistorialCambiosPage> createState() => 
+  _HistorialCambiosPageState();
 }
 
 class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
@@ -8097,7 +8110,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     return valor;
   }
 
-  void exportarCsv() {
+  Future<void> exportarCsv() async {
     final lista = historialFiltrado;
 
     if (lista.isEmpty) {
@@ -8139,22 +8152,20 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     final contenido =
         filas.map((fila) => fila.map(_escaparCsv).join(',')).join('\r\n');
 
-    final bytes = utf8.encode('﻿$contenido');
-    final blob = html.Blob([bytes], 'text/csv;charset=utf-8');
-    final url = html.Url.createObjectUrlFromBlob(blob);
+   try {
+  await guardarCsv(
+    contenido,
+    'historial_cambios_${DateTime.now().millisecondsSinceEpoch}',
+  );
 
-    html.AnchorElement(href: url)
-      ..setAttribute(
-        'download',
-        'historial_cambios_${DateTime.now().millisecondsSinceEpoch}.csv',
-      )
-      ..click();
-
-    html.Url.revokeObjectUrl(url);
-
-    mostrarMensaje(context, 'Historial exportado correctamente');
-  }
-
+  if (!mounted) return;
+  mostrarMensaje(context, 'Historial exportado correctamente');
+} catch (e) {
+  if (!mounted) return;
+  mostrarMensaje(context, 'No se pudo exportar el historial: $e');
+}
+}
+  
   Widget chipAccion(String accion) {
     final (fondo, texto) = _coloresAccion[accion] ??
         (const Color(0xFFE7E7E7), const Color(0xFF555555));
