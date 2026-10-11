@@ -20,6 +20,9 @@ class AccionHistorial(str, enum.Enum):
     # El sistema pasa una reserva APROBADA a FINALIZADA cuando termina su
     # horario reservado (ver finalizar_reservas_vencidas() en main.py).
     FINALIZACION = "FINALIZACION"
+    # Una solicitud PENDIENTE que nadie evaluo llego a su hora de inicio:
+    # el sistema la pasa a CANCELADA (ver finalizar_reservas_vencidas()).
+    VENCIMIENTO = "VENCIMIENTO"
 
 
 class HistorialCambio(Base):

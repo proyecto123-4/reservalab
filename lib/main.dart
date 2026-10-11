@@ -7929,6 +7929,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'CANCELACION': (Color(0xFFE7E7E7), Color(0xFF555555)),
     'CORRECCION': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
     'FINALIZACION': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+    'VENCIMIENTO': (Color(0xFFE7E7E7), Color(0xFF555555)),
   };
 
   static const Map<String, String> _etiquetaAccion = {
@@ -7938,6 +7939,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'CANCELACION': 'Cancelación',
     'CORRECCION': 'Corrección',
     'FINALIZACION': 'Finalización',
+    'VENCIMIENTO': 'Vencimiento',
   };
 
   static const Map<String, (Color, Color)> _coloresEstado = {
@@ -8439,6 +8441,11 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
           label: Text('Finalizaciones ${contar('FINALIZACION')}'),
           selected: accionSeleccionada == 'FINALIZACION',
           onSelected: (_) => setState(() => accionSeleccionada = 'FINALIZACION'),
+        ),
+        ChoiceChip(
+          label: Text('Vencimientos ${contar('VENCIMIENTO')}'),
+          selected: accionSeleccionada == 'VENCIMIENTO',
+          onSelected: (_) => setState(() => accionSeleccionada = 'VENCIMIENTO'),
         ),
       ],
     );

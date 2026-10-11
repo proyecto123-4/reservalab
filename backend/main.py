@@ -137,6 +137,10 @@ with engine.begin() as conexion:
     conexion.execute(
         text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'FINALIZACION'")
     )
+    # Y la accion VENCIMIENTO (solicitud pendiente que vencio sin respuesta).
+    conexion.execute(
+        text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'VENCIMIENTO'")
+    )
 
 
 @app.exception_handler(ErrorCampo)
@@ -918,6 +922,9 @@ def finalizar_reservas_vencidas(db: Session) -> int:
     fecha es anterior a hoy, o es hoy y la hora de fin ya paso). Deja una
     entrada FINALIZACION en el historial por cada una.
 
+    Tambien cancela las solicitudes PENDIENTES que nadie evaluo y cuya hora
+    de inicio ya llego (accion VENCIMIENTO en el historial).
+
     Se llama al principio de los endpoints que listan reservas, historial
     y metricas, asi los datos siempre salen al dia sin necesitar un
     proceso programado (el servidor gratuito de Render se duerme).
@@ -952,10 +959,40 @@ def finalizar_reservas_vencidas(db: Session) -> int:
             f"({reserva.hora_fin.strftime('%H:%M')})"
         )
 
-    if vencidas:
+    # Solicitudes PENDIENTES que nadie evaluo y cuya hora de inicio ya
+    # llego: ya no tiene sentido aprobarlas, asi que pasan a CANCELADA
+    # ("fuera de termino"). El solicitante es el unico usuario asociado a
+    # una reserva pendiente, por eso se le atribuye la entrada del historial.
+    sin_respuesta = db.query(Reserva).filter(
+        Reserva.estado == EstadoReserva.PENDIENTE,
+        or_(
+            Reserva.fecha < ahora.date(),
+            and_(
+                Reserva.fecha == ahora.date(),
+                Reserva.hora_inicio <= ahora.time()
+            )
+        )
+    ).with_for_update(skip_locked=True).all()
+
+    for reserva in sin_respuesta:
+        reserva.estado = EstadoReserva.CANCELADA
+
+        registrar_historial(
+            db,
+            reserva,
+            reserva.solicitante_id,
+            AccionHistorial.VENCIMIENTO,
+            EstadoReserva.PENDIENTE.value,
+            EstadoReserva.CANCELADA.value,
+            "Cancelación automática: llegó la hora de inicio "
+            f"({reserva.hora_inicio.strftime('%H:%M')}) sin que se "
+            "evaluara la solicitud"
+        )
+
+    if vencidas or sin_respuesta:
         db.commit()
 
-    return len(vencidas)
+    return len(vencidas) + len(sin_respuesta)
 
 
 def representar_historial(item: HistorialCambio) -> dict:
