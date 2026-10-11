@@ -5757,6 +5757,11 @@ class _GestionEstadoReservasPageState
           selected: filtroEstado == 'RECHAZADA',
           onSelected: (_) => setState(() => filtroEstado = 'RECHAZADA'),
         ),
+        ChoiceChip(
+          label: Text('Finalizadas ${contar('FINALIZADA')}'),
+          selected: filtroEstado == 'FINALIZADA',
+          onSelected: (_) => setState(() => filtroEstado = 'FINALIZADA'),
+        ),
       ],
     );
   }
@@ -6827,6 +6832,11 @@ class _MisReservasPageState extends State<MisReservasPage> {
           label: Text('Canceladas ${contar('CANCELADA')}'),
           selected: filtroEstado == 'CANCELADA',
           onSelected: (_) => setState(() => filtroEstado = 'CANCELADA'),
+        ),
+        ChoiceChip(
+          label: Text('Finalizadas ${contar('FINALIZADA')}'),
+          selected: filtroEstado == 'FINALIZADA',
+          onSelected: (_) => setState(() => filtroEstado = 'FINALIZADA'),
         ),
       ],
     );
@@ -7918,6 +7928,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'RECHAZO': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELACION': (Color(0xFFE7E7E7), Color(0xFF555555)),
     'CORRECCION': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
+    'FINALIZACION': (Color(0xFFE3E7FD), Color(0xFF32408F)),
   };
 
   static const Map<String, String> _etiquetaAccion = {
@@ -7926,6 +7937,7 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'RECHAZO': 'Rechazo',
     'CANCELACION': 'Cancelación',
     'CORRECCION': 'Corrección',
+    'FINALIZACION': 'Finalización',
   };
 
   static const Map<String, (Color, Color)> _coloresEstado = {
@@ -8422,6 +8434,11 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
           label: Text('Correcciones ${contar('CORRECCION')}'),
           selected: accionSeleccionada == 'CORRECCION',
           onSelected: (_) => setState(() => accionSeleccionada = 'CORRECCION'),
+        ),
+        ChoiceChip(
+          label: Text('Finalizaciones ${contar('FINALIZACION')}'),
+          selected: accionSeleccionada == 'FINALIZACION',
+          onSelected: (_) => setState(() => accionSeleccionada = 'FINALIZACION'),
         ),
       ],
     );

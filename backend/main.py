@@ -2,13 +2,13 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, text
+from sqlalchemy import func, text, or_, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field, field_validator
 import math
 import secrets
-from datetime import datetime, timedelta, date, time
+from datetime import datetime, timedelta, date, time, timezone
 
 from database import engine, Base
 from models.usuario import Usuario, EstadoUsuario, RolUsuario
@@ -131,6 +131,11 @@ Base.metadata.create_all(bind=engine)
 with engine.begin() as conexion:
     conexion.execute(
         text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'CORRECCION'")
+    )
+    # Mismo caso para la accion nueva FINALIZACION (reserva que termina su
+    # horario y pasa sola a FINALIZADA).
+    conexion.execute(
+        text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'FINALIZACION'")
     )
 
 
@@ -827,6 +832,18 @@ def cambiar_estado_recurso(
     }
 
 
+# Paraguay usa UTC-3 todo el año (sin horario de verano) desde octubre de
+# 2024. Las fechas y horas de las reservas las escribe el usuario en hora
+# de Paraguay, pero el servidor de Render corre en UTC: por eso la hora
+# "actual" para comparar contra una reserva se calcula con esta funcion y
+# no con datetime.now().
+ZONA_PARAGUAY = timezone(timedelta(hours=-3))
+
+
+def ahora_local() -> datetime:
+    return datetime.now(ZONA_PARAGUAY).replace(tzinfo=None)
+
+
 def ventana_correccion_abierta(reserva: Reserva) -> bool:
     """
     Una aprobacion o un rechazo se puede corregir (revertir al estado
@@ -835,7 +852,7 @@ def ventana_correccion_abierta(reserva: Reserva) -> bool:
     revertir la decision.
     """
     limite = datetime.combine(reserva.fecha, reserva.hora_inicio)
-    return datetime.now() < limite
+    return ahora_local() < limite
 
 
 def representar_reserva(reserva: Reserva) -> dict:
@@ -895,6 +912,52 @@ def registrar_historial(
     ))
 
 
+def finalizar_reservas_vencidas(db: Session) -> int:
+    """
+    Pasa a FINALIZADA toda reserva APROBADA cuyo horario ya termino (la
+    fecha es anterior a hoy, o es hoy y la hora de fin ya paso). Deja una
+    entrada FINALIZACION en el historial por cada una.
+
+    Se llama al principio de los endpoints que listan reservas, historial
+    y metricas, asi los datos siempre salen al dia sin necesitar un
+    proceso programado (el servidor gratuito de Render se duerme).
+    """
+    ahora = ahora_local()
+
+    vencidas = db.query(Reserva).filter(
+        Reserva.estado == EstadoReserva.APROBADA,
+        or_(
+            Reserva.fecha < ahora.date(),
+            and_(
+                Reserva.fecha == ahora.date(),
+                Reserva.hora_fin <= ahora.time()
+            )
+        )
+    ).with_for_update(skip_locked=True).all()
+
+    for reserva in vencidas:
+        reserva.estado = EstadoReserva.FINALIZADA
+
+        # Sin usuario real que ejecute la accion: se atribuye al
+        # administrador que aprobo la reserva (o al solicitante si no
+        # hubiera responsable). La observacion aclara que fue automatica.
+        registrar_historial(
+            db,
+            reserva,
+            reserva.responsable_id or reserva.solicitante_id,
+            AccionHistorial.FINALIZACION,
+            EstadoReserva.APROBADA.value,
+            EstadoReserva.FINALIZADA.value,
+            "Finalización automática: terminó el horario reservado "
+            f"({reserva.hora_fin.strftime('%H:%M')})"
+        )
+
+    if vencidas:
+        db.commit()
+
+    return len(vencidas)
+
+
 def representar_historial(item: HistorialCambio) -> dict:
     usuario = item.usuario
     persona = usuario.persona
@@ -936,7 +999,7 @@ def crear_reserva(
             "El recurso seleccionado no está disponible"
         )
 
-    ahora = datetime.now()
+    ahora = ahora_local()
 
     if datos.fecha < ahora.date():
         raise ErrorCampo("fecha", "La fecha no puede ser anterior a hoy")
@@ -1020,6 +1083,8 @@ def listar_reservas(
     db: Session = Depends(get_db),
     admin: Usuario = Depends(solo_admin)
 ):
+    finalizar_reservas_vencidas(db)
+
     reservas = db.query(Reserva).order_by(Reserva.id).all()
 
     return [representar_reserva(reserva) for reserva in reservas]
@@ -1032,6 +1097,8 @@ def evaluar_reserva(
     db: Session = Depends(get_db),
     admin: Usuario = Depends(solo_admin)
 ):
+    finalizar_reservas_vencidas(db)
+
     reserva = db.query(Reserva).filter(
         Reserva.id == reserva_id
     ).first()
@@ -1178,6 +1245,8 @@ def listar_mis_reservas(
     db: Session = Depends(get_db),
     sesion: Sesion = Depends(sesion_valida)
 ):
+    finalizar_reservas_vencidas(db)
+
     reservas = db.query(Reserva).filter(
         Reserva.solicitante_id == sesion.usuario.id
     ).order_by(Reserva.id).all()
@@ -1190,6 +1259,8 @@ def obtener_metricas_dashboard(
     db: Session = Depends(get_db),
     usuario: Usuario = Depends(usuario_actual)
 ):
+    finalizar_reservas_vencidas(db)
+
     # Administrador: metricas de todas las reservas del sistema.
     # Solicitante: metricas solo de sus propias reservas.
     consulta = db.query(Reserva)
@@ -1280,6 +1351,8 @@ def listar_historial(
     db: Session = Depends(get_db),
     admin: Usuario = Depends(solo_admin)
 ):
+    finalizar_reservas_vencidas(db)
+
     historial = db.query(HistorialCambio).order_by(
         HistorialCambio.id.desc()
     ).all()

@@ -17,6 +17,9 @@ class AccionHistorial(str, enum.Enum):
     # Solo es posible mientras la reserva todavia no llego a su hora de
     # inicio; ver ventana_correccion_abierta() en main.py.
     CORRECCION = "CORRECCION"
+    # El sistema pasa una reserva APROBADA a FINALIZADA cuando termina su
+    # horario reservado (ver finalizar_reservas_vencidas() en main.py).
+    FINALIZACION = "FINALIZACION"
 
 
 class HistorialCambio(Base):
