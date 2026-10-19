@@ -46,6 +46,23 @@ class Validadores {
         mensajeMax: 'El nombre completo no puede superar 100 caracteres.',
       );
 
+  // Cedula de identidad: solo numeros, de 5 a 10 digitos.
+  static String? ci(String? valor) {
+    final texto = (valor ?? '').trim();
+
+    if (texto.isEmpty) return 'Introduce la cédula de identidad.';
+
+    if (!RegExp(r'^[0-9]+$').hasMatch(texto)) {
+      return 'La cédula solo puede contener números.';
+    }
+
+    if (texto.length < 5 || texto.length > 10) {
+      return 'La cédula debe tener entre 5 y 10 dígitos.';
+    }
+
+    return null;
+  }
+
   static String? carrera(String? valor) => obligatorio(
         valor,
         'Introduce la carrera.',

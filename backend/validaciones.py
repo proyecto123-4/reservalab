@@ -9,6 +9,7 @@ ETIQUETAS = {
     "nueva_password": "la nueva contraseña",
     "email": "el correo electrónico",
     "nombre_completo": "el nombre completo",
+    "ci": "la cédula de identidad",
     "tipo_persona": "el tipo de persona",
     "carrera": "la carrera",
     "curso": "el curso",
@@ -66,6 +67,21 @@ def texto_obligatorio(valor: str) -> str:
 
     if not valor:
         raise ValueError("Campo obligatorio")
+
+    return valor
+
+
+def validar_ci(valor: str) -> str:
+    valor = valor.strip()
+
+    if not valor:
+        raise ValueError("Introduce la cédula de identidad.")
+
+    if not valor.isdigit() or not valor.isascii():
+        raise ValueError("La cédula solo puede contener números.")
+
+    if not 5 <= len(valor) <= 10:
+        raise ValueError("La cédula debe tener entre 5 y 10 dígitos.")
 
     return valor
 

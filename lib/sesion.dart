@@ -120,6 +120,10 @@ class ApiAutenticada {
     );
   }
 
+  static Future<http.Response> delete(String ruta) {
+    return _controlar(http.delete(apiUri(ruta), headers: _cabeceras()));
+  }
+
   static Future<http.Response> patch(String ruta, Object cuerpo) {
     return _controlar(
       http.patch(apiUri(ruta), headers: _cabeceras(), body: jsonEncode(cuerpo)),

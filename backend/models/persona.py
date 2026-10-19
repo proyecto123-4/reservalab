@@ -25,6 +25,14 @@ class Persona(Base):
         nullable=False
     )
 
+    # Cedula de identidad: solo digitos, unica por persona. Es nullable
+    # porque las personas creadas antes de este campo todavia no la tienen.
+    ci = Column(
+        String(15),
+        nullable=True,
+        unique=True
+    )
+
     carrera = Column(
         String(150),
         nullable=True

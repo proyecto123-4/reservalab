@@ -32,6 +32,7 @@ from validaciones import (
     texto_obligatorio,
     texto_opcional,
     traducir_errores,
+    validar_ci,
     validar_password,
 )
 
@@ -132,14 +133,64 @@ with engine.begin() as conexion:
     conexion.execute(
         text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'CORRECCION'")
     )
-    # Mismo caso para la accion nueva FINALIZACION (reserva que termina su
-    # horario y pasa sola a FINALIZADA).
-    conexion.execute(
-        text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'FINALIZACION'")
-    )
     # Y la accion VENCIMIENTO (solicitud pendiente que vencio sin respuesta).
     conexion.execute(
         text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'VENCIMIENTO'")
+    )
+    # Cedula de identidad de las personas (campo nuevo). create_all() no
+    # agrega columnas a una tabla que ya existe, asi que se agrega aqui.
+    # Las personas anteriores quedan con CI vacia (NULL) hasta que el
+    # administrador la complete al editar el usuario.
+    conexion.execute(
+        text("ALTER TABLE personas ADD COLUMN IF NOT EXISTS ci VARCHAR(15)")
+    )
+    # Estados nuevos de la reserva (Entregado / Devuelto) y sus acciones en
+    # el historial, mas las columnas con la fecha y hora de cada paso.
+    conexion.execute(
+        text("ALTER TYPE estado_reserva ADD VALUE IF NOT EXISTS 'ENTREGADA'")
+    )
+    conexion.execute(
+        text("ALTER TYPE estado_reserva ADD VALUE IF NOT EXISTS 'DEVUELTA'")
+    )
+    conexion.execute(
+        text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'ENTREGA'")
+    )
+    conexion.execute(
+        text("ALTER TYPE accion_historial ADD VALUE IF NOT EXISTS 'DEVOLUCION'")
+    )
+    conexion.execute(
+        text("ALTER TABLE reservas ADD COLUMN IF NOT EXISTS fecha_entrega TIMESTAMP")
+    )
+    conexion.execute(
+        text("ALTER TABLE reservas ADD COLUMN IF NOT EXISTS fecha_devolucion TIMESTAMP")
+    )
+
+# El estado FINALIZADA (y la accion FINALIZACION del historial) se quitaron:
+# una reserva aprobada que nadie retiro ahora pasa a CANCELADA. Las filas
+# viejas se convierten aqui para que la base quede consistente. Va en una
+# transaccion aparte porque usa valores del enum que se agregaron antes.
+# Las comparaciones se hacen sobre ::text para que funcione aunque el tipo
+# de Postgres todavia tenga (o ya no tenga) esos valores.
+with engine.begin() as conexion:
+    conexion.execute(text(
+        "UPDATE reservas SET estado = 'CANCELADA', "
+        "observacion_administrativa = COALESCE(observacion_administrativa, "
+        "'Cancelada automaticamente: la reserva no fue retirada en el "
+        "horario reservado.') "
+        "WHERE estado::text = 'FINALIZADA'"
+    ))
+    conexion.execute(text(
+        "UPDATE historial_cambios SET accion = 'VENCIMIENTO', "
+        "estado_nuevo = 'CANCELADA', "
+        "observaciones = 'Cancelada automaticamente: la reserva no fue "
+        "retirada en el horario reservado.' "
+        "WHERE accion::text = 'FINALIZACION'"
+    ))
+    conexion.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS personas_ci_key "
+            "ON personas (ci)"
+        )
     )
 
 
@@ -192,12 +243,18 @@ class ValidacionesUsuario(BaseModel):
     def validar_texto_opcional(cls, valor: str | None) -> str | None:
         return texto_opcional(valor)
 
+    @field_validator("ci", check_fields=False)
+    @classmethod
+    def validar_cedula(cls, valor: str) -> str:
+        return validar_ci(valor)
+
 
 class RegistroRequest(ValidacionesUsuario):
     usuario: str = Field(max_length=50)
     password: str
     email: EmailStr
     nombre_completo: str = Field(max_length=100)
+    ci: str = Field(max_length=15)
     tipo_persona: TipoPersona
     carrera: str | None = Field(default=None, max_length=150)
     curso: str | None = Field(default=None, max_length=30)
@@ -216,6 +273,7 @@ class ModificarUsuarioRequest(ValidacionesUsuario):
     usuario: str = Field(max_length=50)
     email: EmailStr
     nombre_completo: str = Field(max_length=100)
+    ci: str = Field(max_length=15)
     tipo_persona: TipoPersona
     carrera: str | None = Field(default=None, max_length=150)
     curso: str | None = Field(default=None, max_length=30)
@@ -225,6 +283,15 @@ class ModificarUsuarioRequest(ValidacionesUsuario):
 
 class CambiarEstadoRequest(BaseModel):
     estado: EstadoUsuario
+
+
+class CambiarPasswordUsuarioRequest(BaseModel):
+    nueva_password: str
+
+    @field_validator("nueva_password")
+    @classmethod
+    def validar_nueva_password_admin(cls, valor: str) -> str:
+        return validar_password(valor)
 
 
 class RecuperarPasswordRequest(BaseModel):
@@ -321,9 +388,21 @@ class CancelarReservaRequest(BaseModel):
         return texto_opcional(valor)
 
 
+class RegistroEntregaRequest(BaseModel):
+    # Comentario opcional del administrador al registrar la entrega o la
+    # devolucion del recurso (por ejemplo: "se devolvio con un cable menos").
+    observaciones: str | None = Field(default=None, max_length=500)
+
+    @field_validator("observaciones")
+    @classmethod
+    def validar_observaciones(cls, valor: str | None) -> str | None:
+        return texto_opcional(valor)
+
+
 RESTRICCIONES_UNICAS = {
     "usuarios_usuario_key": ("usuario", "El nombre de usuario ya existe"),
     "usuarios_email_key": ("email", "El correo electrónico ya está registrado"),
+    "personas_ci_key": ("ci", "La cédula de identidad ya está registrada"),
     "recursos_inventario_key": (
         "codigo_inventario",
         "El código de inventario ya existe"
@@ -351,6 +430,28 @@ def validar_datos_alumno(datos):
                 "tipo_persona",
                 "Carrera y curso solo corresponden a alumnos"
             )
+
+
+def validar_rol_segun_tipo(datos):
+    # Un alumno no puede ser administrador del sistema.
+    if (
+        datos.tipo_persona == TipoPersona.ALUMNO
+        and datos.rol == RolUsuario.ADMINISTRADOR
+    ):
+        raise ErrorCampo(
+            "rol",
+            "Un alumno no puede tener el rol Administrador."
+        )
+
+
+def validar_ci_unica(db: Session, ci: str, persona_id: int | None = None):
+    consulta = db.query(Persona).filter(Persona.ci == ci)
+
+    if persona_id is not None:
+        consulta = consulta.filter(Persona.id != persona_id)
+
+    if consulta.first():
+        raise ErrorCampo("ci", "La cédula de identidad ya está registrada")
 
 
 @app.get("/")
@@ -389,9 +490,12 @@ def registro(
             )
 
         validar_datos_alumno(datos)
+        validar_rol_segun_tipo(datos)
+        validar_ci_unica(db, datos.ci)
 
         persona = Persona(
             nombre_completo=datos.nombre_completo,
+            ci=datos.ci,
             tipo_persona=datos.tipo_persona,
             carrera=datos.carrera,
             curso=datos.curso
@@ -407,14 +511,16 @@ def registro(
             email=datos.email,
             persona_id=persona.id,
             rol=datos.rol,
-            estado=datos.estado
+            # Todo usuario nuevo se crea ACTIVO, sin importar lo que
+            # envie el cliente.
+            estado=EstadoUsuario.ACTIVO
         )
 
         db.add(usuario)
         db.flush()
         print(
             "[TRANSACCION] Usuario insertado, id:", usuario.id,
-            "rol:", datos.rol.value, "estado:", datos.estado.value
+            "rol:", datos.rol.value, "estado:", usuario.estado.value
         )
 
         respuesta = {
@@ -425,6 +531,7 @@ def registro(
             "persona": {
                 "id": persona.id,
                 "nombre_completo": persona.nombre_completo,
+                "ci": persona.ci,
                 "tipo_persona": persona.tipo_persona.value,
                 "carrera": persona.carrera,
                 "curso": persona.curso
@@ -476,6 +583,7 @@ def listar_usuarios(
             "usuario": usuario.usuario,
             "email": usuario.email,
             "nombre_completo": persona.nombre_completo,
+            "ci": persona.ci,
             "tipo_persona": persona.tipo_persona.value,
             "carrera": persona.carrera,
             "curso": persona.curso,
@@ -524,6 +632,20 @@ def modificar_usuario(
 
     validar_datos_alumno(datos)
 
+    # El rol que quedara guardado: el nuevo si se envio, o el actual.
+    rol_final = datos.rol if datos.rol is not None else usuario.rol
+
+    if (
+        datos.tipo_persona == TipoPersona.ALUMNO
+        and rol_final == RolUsuario.ADMINISTRADOR
+    ):
+        raise ErrorCampo(
+            "rol",
+            "Un alumno no puede tener el rol Administrador."
+        )
+
+    validar_ci_unica(db, datos.ci, usuario.persona_id)
+
     es_cuenta_propia = usuario.id == admin.id
 
     # Un administrador no puede quitarse a si mismo el acceso al sistema.
@@ -546,6 +668,7 @@ def modificar_usuario(
     usuario.email = datos.email
 
     persona.nombre_completo = datos.nombre_completo
+    persona.ci = datos.ci
     persona.tipo_persona = datos.tipo_persona
     persona.carrera = datos.carrera
     persona.curso = datos.curso
@@ -554,6 +677,7 @@ def modificar_usuario(
     # usuario para que vuelva a iniciar sesion con los datos nuevos. Todo se
     # guarda junto en un unico COMMIT.
     cerrar_sesiones = False
+    reservas_canceladas = 0
 
     if datos.rol is not None and datos.rol != usuario.rol:
         print(
@@ -570,6 +694,9 @@ def modificar_usuario(
         if datos.estado == EstadoUsuario.INACTIVO:
             print(f"[BAJA LOGICA] {admin.usuario} dio de baja a {usuario.usuario}")
             cerrar_sesiones = True
+            reservas_canceladas = cancelar_pendientes_por_baja(
+                db, usuario, admin
+            )
         else:
             print(f"[BAJA LOGICA] {admin.usuario} reactivo a {usuario.usuario}")
 
@@ -585,6 +712,7 @@ def modificar_usuario(
 
     return {
         "mensaje": "Usuario modificado correctamente",
+        "reservas_canceladas": reservas_canceladas,
         "usuario": usuario.usuario,
         "email": usuario.email,
         "rol": usuario.rol.value,
@@ -592,6 +720,7 @@ def modificar_usuario(
         "persona": {
             "id": persona.id,
             "nombre_completo": persona.nombre_completo,
+            "ci": persona.ci,
             "tipo_persona": persona.tipo_persona.value,
             "carrera": persona.carrera,
             "curso": persona.curso
@@ -648,6 +777,8 @@ def cambiar_estado_usuario(
             f"sesiones cerradas: {sesiones_cerradas}"
         )
 
+        cancelar_pendientes_por_baja(db, usuario, admin)
+
         mensaje = "Usuario dado de baja correctamente"
     else:
         print(f"[BAJA LOGICA] {admin.usuario} reactivo a {usuario.usuario}")
@@ -662,6 +793,135 @@ def cambiar_estado_usuario(
         "usuario": usuario.usuario,
         "estado": usuario.estado.value
     }
+
+
+@app.put("/usuarios/{usuario_id}/password")
+def cambiar_password_usuario(
+    usuario_id: int,
+    datos: CambiarPasswordUsuarioRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.id == usuario_id
+    ).first()
+
+    if not usuario:
+        raise HTTPException(
+            status_code=404,
+            detail="Usuario no encontrado"
+        )
+
+    usuario.password = hash_password(datos.nueva_password)
+
+    # La cuenta queda desbloqueada y sin codigos de recuperacion pendientes.
+    usuario.intentos_fallidos = 0
+    usuario.bloqueado_hasta = None
+    usuario.reset_token = None
+    usuario.reset_token_expira = None
+
+    # Si cambia la clave de otra persona, se cierran sus sesiones abiertas
+    # para que ingrese con la nueva. La sesion del propio administrador se
+    # conserva.
+    sesiones_cerradas = 0
+
+    if usuario.id != admin.id:
+        sesiones_cerradas = db.query(Sesion).filter(
+            Sesion.usuario_id == usuario.id
+        ).delete()
+
+    db.commit()
+
+    print(
+        f"[PASSWORD] {admin.usuario} cambio la contrasena de "
+        f"{usuario.usuario}; sesiones cerradas: {sesiones_cerradas}"
+    )
+
+    return {"mensaje": "Contraseña actualizada correctamente"}
+
+
+@app.delete("/usuarios/{usuario_id}")
+def eliminar_usuario(
+    usuario_id: int,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    # Eliminacion DEFINITIVA: solo si el usuario nunca hizo nada en el
+    # sistema. Si ya tiene actividad, se debe usar la baja logica (INACTIVO).
+    usuario = db.query(Usuario).filter(
+        Usuario.id == usuario_id
+    ).first()
+
+    if not usuario:
+        raise HTTPException(
+            status_code=404,
+            detail="Usuario no encontrado"
+        )
+
+    if usuario.id == admin.id:
+        raise HTTPException(
+            status_code=400,
+            detail="No puedes eliminar tu propia cuenta"
+        )
+
+    reservas = db.query(Reserva).filter(
+        Reserva.solicitante_id == usuario.id
+    ).count()
+
+    if reservas > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"No se puede eliminar: el usuario tiene {reservas} "
+                "reserva(s) registrada(s). Puedes inactivar su cuenta "
+                "desde Editar para conservar su historial."
+            )
+        )
+
+    # Un administrador que ya evaluo o canceló reservas tampoco se borra,
+    # porque su nombre queda en el historial de esas reservas.
+    actuaciones = db.query(Reserva).filter(
+        Reserva.responsable_id == usuario.id
+    ).count() + db.query(HistorialCambio).filter(
+        HistorialCambio.usuario_id == usuario.id
+    ).count()
+
+    if actuaciones > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "No se puede eliminar: el usuario ya participo en el "
+                "historial de reservas. Puedes inactivar su cuenta desde "
+                "Editar."
+            )
+        )
+
+    nombre_usuario = usuario.usuario
+    persona = usuario.persona
+
+    try:
+        db.query(Sesion).filter(Sesion.usuario_id == usuario.id).delete()
+        db.delete(usuario)
+        db.flush()
+
+        if persona is not None:
+            db.delete(persona)
+
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "No se puede eliminar: el usuario tiene datos asociados. "
+                "Puedes inactivar su cuenta desde Editar."
+            )
+        )
+
+    print(f"[ELIMINACION] {admin.usuario} elimino definitivamente a {nombre_usuario}")
+
+    return {"mensaje": "Usuario eliminado definitivamente"}
 
 
 def representar_recurso(recurso: Recurso) -> dict:
@@ -848,6 +1108,11 @@ def ahora_local() -> datetime:
     return datetime.now(ZONA_PARAGUAY).replace(tzinfo=None)
 
 
+# Estados en los que una reserva ocupa el recurso en su horario (una reserva
+# ya ENTREGADA sigue ocupandolo hasta que se devuelve).
+ESTADOS_QUE_OCUPAN = (EstadoReserva.APROBADA, EstadoReserva.ENTREGADA)
+
+
 def ventana_correccion_abierta(reserva: Reserva) -> bool:
     """
     Una aprobacion o un rechazo se puede corregir (revertir al estado
@@ -857,6 +1122,20 @@ def ventana_correccion_abierta(reserva: Reserva) -> bool:
     """
     limite = datetime.combine(reserva.fecha, reserva.hora_inicio)
     return ahora_local() < limite
+
+
+def solicitud_vencida(reserva: Reserva) -> bool:
+    """
+    Una solicitud PENDIENTE esta vencida cuando ya paso su hora de fin sin
+    que un administrador la aprobara o rechazara. Sigue figurando como
+    PENDIENTE, pero ya no es valida: hay que volver a solicitarla.
+    """
+    if reserva.estado != EstadoReserva.PENDIENTE:
+        return False
+
+    fin = datetime.combine(reserva.fecha, reserva.hora_fin)
+
+    return ahora_local() >= fin
 
 
 def representar_reserva(reserva: Reserva) -> dict:
@@ -885,6 +1164,24 @@ def representar_reserva(reserva: Reserva) -> dict:
         "responsable_usuario": (
             reserva.responsable.usuario if reserva.responsable else None
         ),
+        "fecha_entrega": (
+            reserva.fecha_entrega.isoformat() + "Z"
+            if reserva.fecha_entrega else None
+        ),
+        "fecha_devolucion": (
+            reserva.fecha_devolucion.isoformat() + "Z"
+            if reserva.fecha_devolucion else None
+        ),
+        # El recurso solo se puede entregar el dia de la reserva y mientras
+        # la reserva este aprobada; solo se puede devolver lo entregado.
+        "puede_entregar": (
+            reserva.estado == EstadoReserva.APROBADA
+            and reserva.fecha == ahora_local().date()
+        ),
+        "puede_devolver": reserva.estado == EstadoReserva.ENTREGADA,
+        # True si es una solicitud PENDIENTE a la que ya le paso la hora de
+        # fin sin que se evaluara: no se puede aprobar ni rechazar.
+        "vencida": solicitud_vencida(reserva),
         # True si esta reserva ya fue aprobada o rechazada pero el
         # administrador todavia puede corregir esa decision (ver
         # ventana_correccion_abierta). El frontend usa este campo para
@@ -916,14 +1213,67 @@ def registrar_historial(
     ))
 
 
+def cancelar_pendientes_por_baja(
+    db: Session,
+    usuario: Usuario,
+    admin: Usuario
+) -> int:
+    """
+    Cuando un administrador inactiva a un solicitante, sus solicitudes
+    PENDIENTES pasan a CANCELADA (nadie las va a usar) y cada una queda
+    registrada en el historial. Las reservas APROBADAS no se tocan.
+    """
+    pendientes = db.query(Reserva).filter(
+        Reserva.solicitante_id == usuario.id,
+        Reserva.estado == EstadoReserva.PENDIENTE
+    ).all()
+
+    motivo = (
+        "Cancelada automáticamente: la cuenta del solicitante fue "
+        "inactivada por un administrador."
+    )
+
+    for reserva in pendientes:
+        reserva.estado = EstadoReserva.CANCELADA
+        reserva.responsable_id = admin.id
+        reserva.observacion_administrativa = motivo
+
+        registrar_historial(
+            db,
+            reserva,
+            admin.id,
+            AccionHistorial.CANCELACION,
+            EstadoReserva.PENDIENTE.value,
+            EstadoReserva.CANCELADA.value,
+            motivo
+        )
+
+    if pendientes:
+        print(
+            f"[BAJA LOGICA] solicitudes pendientes canceladas de "
+            f"{usuario.usuario}: {len(pendientes)}"
+        )
+
+    return len(pendientes)
+
+
+MOTIVO_NO_RETIRADA = (
+    "Cancelada automáticamente: la reserva no fue retirada en el horario "
+    "reservado."
+)
+
+
 def finalizar_reservas_vencidas(db: Session) -> int:
     """
-    Pasa a FINALIZADA toda reserva APROBADA cuyo horario ya termino (la
-    fecha es anterior a hoy, o es hoy y la hora de fin ya paso). Deja una
-    entrada FINALIZACION en el historial por cada una.
+    Pasa a CANCELADA toda reserva APROBADA que nunca fue entregada y cuyo
+    horario ya termino (la fecha es anterior a hoy, o es hoy y la hora de
+    fin ya paso): nadie retiro el recurso. Deja una entrada VENCIMIENTO en
+    el historial por cada una. Las reservas ENTREGADAS no se tocan: siguen
+    abiertas hasta que se registre su devolucion.
 
-    Tambien cancela las solicitudes PENDIENTES que nadie evaluo y cuya hora
-    de inicio ya llego (accion VENCIMIENTO en el historial).
+    Las solicitudes PENDIENTES que nadie evaluo NO se cancelan: siguen
+    PENDIENTES, pero cuando pasa su hora de fin quedan "vencidas" (ver
+    solicitud_vencida()): ya no se pueden aprobar ni rechazar.
 
     Se llama al principio de los endpoints que listan reservas, historial
     y metricas, asi los datos siempre salen al dia sin necesitar un
@@ -943,56 +1293,28 @@ def finalizar_reservas_vencidas(db: Session) -> int:
     ).with_for_update(skip_locked=True).all()
 
     for reserva in vencidas:
-        reserva.estado = EstadoReserva.FINALIZADA
+        reserva.estado = EstadoReserva.CANCELADA
+        reserva.observacion_administrativa = MOTIVO_NO_RETIRADA
 
         # Sin usuario real que ejecute la accion: se atribuye al
         # administrador que aprobo la reserva (o al solicitante si no
-        # hubiera responsable). La observacion aclara que fue automatica.
+        # hubiera responsable).
         registrar_historial(
             db,
             reserva,
             reserva.responsable_id or reserva.solicitante_id,
-            AccionHistorial.FINALIZACION,
-            EstadoReserva.APROBADA.value,
-            EstadoReserva.FINALIZADA.value,
-            "Finalización automática: terminó el horario reservado "
-            f"({reserva.hora_fin.strftime('%H:%M')})"
-        )
-
-    # Solicitudes PENDIENTES que nadie evaluo y cuya hora de inicio ya
-    # llego: ya no tiene sentido aprobarlas, asi que pasan a CANCELADA
-    # ("fuera de termino"). El solicitante es el unico usuario asociado a
-    # una reserva pendiente, por eso se le atribuye la entrada del historial.
-    sin_respuesta = db.query(Reserva).filter(
-        Reserva.estado == EstadoReserva.PENDIENTE,
-        or_(
-            Reserva.fecha < ahora.date(),
-            and_(
-                Reserva.fecha == ahora.date(),
-                Reserva.hora_inicio <= ahora.time()
-            )
-        )
-    ).with_for_update(skip_locked=True).all()
-
-    for reserva in sin_respuesta:
-        reserva.estado = EstadoReserva.CANCELADA
-
-        registrar_historial(
-            db,
-            reserva,
-            reserva.solicitante_id,
             AccionHistorial.VENCIMIENTO,
-            EstadoReserva.PENDIENTE.value,
+            EstadoReserva.APROBADA.value,
             EstadoReserva.CANCELADA.value,
-            "Cancelación automática: llegó la hora de inicio "
-            f"({reserva.hora_inicio.strftime('%H:%M')}) sin que se "
-            "evaluara la solicitud"
+            "Cancelación automática: terminó el horario reservado "
+            f"({reserva.hora_fin.strftime('%H:%M')}) y el recurso no fue "
+            "retirado"
         )
 
-    if vencidas or sin_respuesta:
+    if vencidas:
         db.commit()
 
-    return len(vencidas) + len(sin_respuesta)
+    return len(vencidas)
 
 
 def representar_historial(item: HistorialCambio) -> dict:
@@ -1062,7 +1384,7 @@ def crear_reserva(
     superposicion = db.query(Reserva).filter(
         Reserva.recurso_id == datos.recurso_id,
         Reserva.fecha == datos.fecha,
-        Reserva.estado == EstadoReserva.APROBADA,
+        Reserva.estado.in_(ESTADOS_QUE_OCUPAN),
         Reserva.hora_inicio < datos.hora_fin,
         Reserva.hora_fin > datos.hora_inicio
     ).first()
@@ -1146,7 +1468,17 @@ def evaluar_reserva(
             detail="Reserva no encontrada"
         )
 
-    # Una reserva CANCELADA o FINALIZADA ya cerro su ciclo de vida y no se
+    if solicitud_vencida(reserva):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No se puede evaluar: la solicitud no fue evaluada a "
+                "tiempo y ya pasó su fecha y hora de fin. El solicitante "
+                "debe volver a solicitarla."
+            )
+        )
+
+    # Una reserva CANCELADA, ENTREGADA o DEVUELTA ya no se evalua ni se
     # puede tocar. PENDIENTE es la evaluacion normal. APROBADA/RECHAZADA
     # significa que ya fue evaluada antes: solo se permite seguir si es
     # para corregir esa decision (es_correccion).
@@ -1211,7 +1543,7 @@ def evaluar_reserva(
             Reserva.id != reserva.id,
             Reserva.recurso_id == reserva.recurso_id,
             Reserva.fecha == reserva.fecha,
-            Reserva.estado == EstadoReserva.APROBADA,
+            Reserva.estado.in_(ESTADOS_QUE_OCUPAN),
             Reserva.hora_inicio < reserva.hora_fin,
             Reserva.hora_fin > reserva.hora_inicio
         ).first()
@@ -1277,6 +1609,125 @@ def evaluar_reserva(
     }
 
 
+@app.patch("/reservas/{reserva_id}/entregar")
+def entregar_reserva(
+    reserva_id: int,
+    datos: RegistroEntregaRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    finalizar_reservas_vencidas(db)
+
+    reserva = db.query(Reserva).filter(
+        Reserva.id == reserva_id
+    ).with_for_update().first()
+
+    if not reserva:
+        raise HTTPException(
+            status_code=404,
+            detail="Reserva no encontrada"
+        )
+
+    if reserva.estado != EstadoReserva.APROBADA:
+        raise HTTPException(
+            status_code=400,
+            detail="Solo se puede entregar una reserva que esté aprobada"
+        )
+
+    hoy = ahora_local().date()
+
+    if reserva.fecha != hoy:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "La entrega solo se puede registrar el día de la reserva "
+                f"({reserva.fecha.strftime('%d/%m/%Y')})."
+            )
+        )
+
+    estado_anterior = reserva.estado.value
+
+    reserva.estado = EstadoReserva.ENTREGADA
+    reserva.fecha_entrega = ahora_utc()
+
+    registrar_historial(
+        db,
+        reserva,
+        admin.id,
+        AccionHistorial.ENTREGA,
+        estado_anterior,
+        EstadoReserva.ENTREGADA.value,
+        datos.observaciones
+    )
+
+    db.commit()
+    db.refresh(reserva)
+
+    print(
+        f"[ENTREGA] {admin.usuario} entrego la reserva #{reserva.id} "
+        f"({reserva.recurso.codigo_inventario})"
+    )
+
+    return {
+        "mensaje": "Entrega registrada correctamente",
+        **representar_reserva(reserva)
+    }
+
+
+@app.patch("/reservas/{reserva_id}/devolver")
+def devolver_reserva(
+    reserva_id: int,
+    datos: RegistroEntregaRequest,
+    db: Session = Depends(get_db),
+    admin: Usuario = Depends(solo_admin)
+):
+    finalizar_reservas_vencidas(db)
+
+    reserva = db.query(Reserva).filter(
+        Reserva.id == reserva_id
+    ).with_for_update().first()
+
+    if not reserva:
+        raise HTTPException(
+            status_code=404,
+            detail="Reserva no encontrada"
+        )
+
+    if reserva.estado != EstadoReserva.ENTREGADA:
+        raise HTTPException(
+            status_code=400,
+            detail="Solo se puede registrar la devolución de una reserva entregada"
+        )
+
+    estado_anterior = reserva.estado.value
+
+    reserva.estado = EstadoReserva.DEVUELTA
+    reserva.fecha_devolucion = ahora_utc()
+
+    registrar_historial(
+        db,
+        reserva,
+        admin.id,
+        AccionHistorial.DEVOLUCION,
+        estado_anterior,
+        EstadoReserva.DEVUELTA.value,
+        datos.observaciones
+    )
+
+    db.commit()
+    db.refresh(reserva)
+
+    print(
+        f"[DEVOLUCION] {admin.usuario} registro la devolucion de la "
+        f"reserva #{reserva.id} ({reserva.recurso.codigo_inventario})"
+    )
+
+    return {
+        "mensaje": "Devolución registrada correctamente",
+        **representar_reserva(reserva)
+    }
+
+
 @app.get("/reservas/mias")
 def listar_mis_reservas(
     db: Session = Depends(get_db),
@@ -1319,7 +1770,8 @@ def obtener_metricas_dashboard(
         "pendientes": contar(EstadoReserva.PENDIENTE),
         "aprobadas": contar(EstadoReserva.APROBADA),
         "canceladas": contar(EstadoReserva.CANCELADA),
-        "finalizadas": contar(EstadoReserva.FINALIZADA),
+        "entregadas": contar(EstadoReserva.ENTREGADA),
+        "devueltas": contar(EstadoReserva.DEVUELTA),
     }
 
 
@@ -1514,6 +1966,7 @@ def login(
         "persona": {
             "id": persona.id,
             "nombre_completo": persona.nombre_completo,
+            "ci": persona.ci,
             "tipo_persona": persona.tipo_persona.value,
             "carrera": persona.carrera,
             "curso": persona.curso

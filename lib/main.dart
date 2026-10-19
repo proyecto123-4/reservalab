@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import 'bloqueo_pestanas.dart';
 import 'config.dart';
+import 'exportar_reporte.dart';
 import 'sesion.dart';
 import 'validadores.dart';
 
@@ -38,6 +40,22 @@ void main() {
   SesionUsuario.alBloquearse = () {
     bloquearSesion(notificarServidor: false);
   };
+
+  // Si se bloquea o se cierra la sesión en otra pestaña del navegador, esta
+  // hace lo mismo (sin volver a avisar a las demás).
+  BloqueoPestanas.escuchar(
+    alBloquear: () {
+      bloquearSesion(difundir: false);
+    },
+    alCerrar: () {
+      cerrarSesionPorOtraPestana();
+    },
+    // El usuario esta trabajando en otra pestaña: esta no cuenta como
+    // inactiva.
+    alActividad: () {
+      SesionUsuario.registrarActividad();
+    },
+  );
 
   runApp(const ReservaLabApp());
 }
@@ -80,6 +98,7 @@ class GuardaInactividad extends StatefulWidget {
 
 class _GuardaInactividadState extends State<GuardaInactividad> {
   Timer? _reloj;
+  bool _consultando = false;
 
   @override
   void initState() {
@@ -94,12 +113,51 @@ class _GuardaInactividadState extends State<GuardaInactividad> {
   }
 
   bool _alPulsarTecla(KeyEvent evento) {
-    SesionUsuario.registrarActividad();
+    _registrarActividad();
 
     return false;
   }
 
+  DateTime _ultimoAvisoActividad = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // Registra la actividad en esta pestaña y, como mucho una vez por segundo,
+  // se la avisa a las demas: el tiempo de inactividad cuenta para todo el
+  // navegador, no por pestaña.
+  void _registrarActividad() {
+    SesionUsuario.registrarActividad();
+
+    final ahora = DateTime.now();
+
+    if (ahora.difference(_ultimoAvisoActividad) >=
+        const Duration(seconds: 1)) {
+      _ultimoAvisoActividad = ahora;
+
+      if (SesionUsuario.activa && !SesionUsuario.bloqueada) {
+        BloqueoPestanas.avisarActividad();
+      }
+    }
+  }
+
+  // Cada segundo consulta al servidor si la sesión sigue siendo válida.
+  // Si un administrador inactivó la cuenta (o cambió su contraseña), el
+  // servidor responde 401 y ApiAutenticada cierra la sesión sola.
+  Future<void> _verificarSesionActiva() async {
+    if (!SesionUsuario.activa || _consultando) return;
+
+    _consultando = true;
+
+    try {
+      await ApiAutenticada.get('/sesion');
+    } catch (_) {
+      // Sin conexión: se reintenta en la próxima vuelta.
+    } finally {
+      _consultando = false;
+    }
+  }
+
   void _revisarInactividad() {
+    _verificarSesionActiva();
+
     if (!SesionUsuario.activa || SesionUsuario.bloqueada) return;
 
     final inactivo = DateTime.now().difference(SesionUsuario.ultimaActividad);
@@ -120,10 +178,10 @@ class _GuardaInactividadState extends State<GuardaInactividad> {
   Widget build(BuildContext context) {
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => SesionUsuario.registrarActividad(),
-      onPointerMove: (_) => SesionUsuario.registrarActividad(),
-      onPointerHover: (_) => SesionUsuario.registrarActividad(),
-      onPointerSignal: (_) => SesionUsuario.registrarActividad(),
+      onPointerDown: (_) => _registrarActividad(),
+      onPointerMove: (_) => _registrarActividad(),
+      onPointerHover: (_) => _registrarActividad(),
+      onPointerSignal: (_) => _registrarActividad(),
       child: widget.child,
     );
   }
@@ -139,7 +197,10 @@ void mostrarMensaje(BuildContext context, String mensaje) {
   );
 }
 
-Future<void> bloquearSesion({bool notificarServidor = true}) async {
+Future<void> bloquearSesion({
+  bool notificarServidor = true,
+  bool difundir = true,
+}) async {
   if (!SesionUsuario.activa || SesionUsuario.bloqueada) return;
 
   final navegador = navegadorKey.currentState;
@@ -154,6 +215,9 @@ Future<void> bloquearSesion({bool notificarServidor = true}) async {
     ),
   );
 
+  // Avisa a las demás pestañas abiertas para que se bloqueen también.
+  if (difundir) BloqueoPestanas.avisarBloqueo();
+
   if (!notificarServidor) return;
 
   try {
@@ -163,8 +227,28 @@ Future<void> bloquearSesion({bool notificarServidor = true}) async {
   }
 }
 
+// Se cerró la sesión en otra pestaña: aquí también se cierra y se vuelve al
+// inicio de sesión.
+Future<void> cerrarSesionPorOtraPestana() async {
+  if (!SesionUsuario.activa) return;
+
+  await SesionUsuario.cerrar();
+
+  navegadorKey.currentState?.pushAndRemoveUntil(
+    MaterialPageRoute(
+      builder: (context) => const LoginPage(
+        mensajeInicial: 'Cerraste la sesión en otra pestaña.',
+      ),
+    ),
+    (route) => false,
+  );
+}
+
 Future<void> cerrarSesion(BuildContext context) async {
   await SesionUsuario.cerrar();
+
+  // Avisa a las demás pestañas abiertas para que también cierren sesión.
+  BloqueoPestanas.avisarCierre();
 
   if (!context.mounted) return;
 
@@ -196,6 +280,100 @@ String formatearFechaIso(String iso) {
   return '${partes[2]}/${partes[1]}/${partes[0]}';
 }
 
+// Convierte una fecha y hora en UTC (como las devuelve el backend, con "Z")
+// a formato visible en hora local: 'DD/MM/AAAA HH:MM'. Si es nula, '—'.
+String formatearFechaHoraIso(String? iso) {
+  if (iso == null || iso.isEmpty) return '—';
+
+  final fecha = DateTime.tryParse(iso);
+
+  if (fecha == null) return iso;
+
+  final local = fecha.toLocal();
+  String dos(int v) => v.toString().padLeft(2, '0');
+
+  return '${dos(local.day)}/${dos(local.month)}/${local.year} '
+      '${dos(local.hour)}:${dos(local.minute)}';
+}
+
+const String mensajeSolicitudVencida =
+    'No fue evaluada por un administrador y ya pasó la fecha de la '
+    'solicitud. Ya no es válida: hay que volver a solicitarla.';
+
+// Aviso que se muestra en una solicitud PENDIENTE a la que ya le paso la
+// hora de fin sin ser aprobada ni rechazada.
+Widget avisoSolicitudVencida(BuildContext context) {
+  final colores = Theme.of(context).colorScheme;
+
+  return Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: colores.errorContainer.withValues(alpha: 0.4),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(Icons.info_outline, size: 18, color: colores.error),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            mensajeSolicitudVencida,
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+// Estado en una fila de tabla: el chip y, si la solicitud esta vencida, una
+// etiqueta corta debajo.
+Widget estadoConAvisoVencida(
+  BuildContext context,
+  Widget chip,
+  Map<String, dynamic> reserva,
+) {
+  if (reserva['vencida'] != true) return chip;
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      chip,
+      const SizedBox(height: 4),
+      Text(
+        'Sin evaluar: ya pasó la fecha',
+        style: TextStyle(
+          fontSize: 11,
+          color: Theme.of(context).colorScheme.error,
+        ),
+      ),
+    ],
+  );
+}
+
+// Boton "Actualizar" de las pantallas con listados: en pantallas anchas lleva
+// texto; en las angostas queda solo el icono para que entre en el encabezado.
+Widget botonActualizar({
+  required VoidCallback? onPressed,
+  required bool amplio,
+}) {
+  if (amplio) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: const Icon(Icons.refresh),
+      label: const Text('Actualizar'),
+    );
+  }
+
+  return IconButton.outlined(
+    tooltip: 'Actualizar',
+    onPressed: onPressed,
+    icon: const Icon(Icons.refresh),
+  );
+}
+
 class CampoTexto extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -210,6 +388,8 @@ class CampoTexto extends StatefulWidget {
   final TextInputAction accion;
   final ValueChanged<String>? onEnviar;
   final Listenable? revalidarCuando;
+  final int? maxLength;
+  final bool soloNumeros;
 
   const CampoTexto({
     super.key,
@@ -226,6 +406,8 @@ class CampoTexto extends StatefulWidget {
     this.accion = TextInputAction.next,
     this.onEnviar,
     this.revalidarCuando,
+    this.maxLength,
+    this.soloNumeros = false,
   });
 
   @override
@@ -283,6 +465,13 @@ class _CampoTextoState extends State<CampoTexto> {
       obscureText: widget.esPassword && _ocultar,
       keyboardType: widget.teclado,
       textInputAction: widget.accion,
+      // Con maxLength el campo deja de aceptar caracteres al llegar al tope
+      // (tambien al pegar texto largo). No se muestra contador.
+      inputFormatters: [
+        if (widget.soloNumeros) FilteringTextInputFormatter.digitsOnly,
+        if (widget.maxLength != null)
+          LengthLimitingTextInputFormatter(widget.maxLength),
+      ],
       autovalidateMode: validar
           ? AutovalidateMode.onUserInteraction
           : AutovalidateMode.disabled,
@@ -295,6 +484,7 @@ class _CampoTextoState extends State<CampoTexto> {
       onFieldSubmitted: widget.onEnviar,
       decoration: InputDecoration(
         labelText: widget.etiqueta,
+        counterText: '',
         border: const OutlineInputBorder(),
         prefixIcon: widget.icono == null ? null : Icon(widget.icono),
         suffixIcon: widget.esPassword
@@ -1472,10 +1662,16 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
           'canceladas',
         ),
         MetricaDashboard(
-          Icons.task_alt,
-          'Reservas finalizadas',
-          'Ciclo completado',
-          'finalizadas',
+          Icons.local_shipping_outlined,
+          'Reservas entregadas',
+          'Recursos en uso',
+          'entregadas',
+        ),
+        MetricaDashboard(
+          Icons.assignment_returned_outlined,
+          'Reservas devueltas',
+          'Recursos recibidos',
+          'devueltas',
         ),
       ];
     }
@@ -1506,10 +1702,16 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         'canceladas',
       ),
       MetricaDashboard(
-        Icons.task_alt,
-        'Mis reservas finalizadas',
-        'Ciclo completado',
-        'finalizadas',
+        Icons.local_shipping_outlined,
+        'Mis reservas entregadas',
+        'Recursos que tenés',
+        'entregadas',
+      ),
+      MetricaDashboard(
+        Icons.assignment_returned_outlined,
+        'Mis reservas devueltas',
+        'Recursos devueltos',
+        'devueltas',
       ),
     ];
   }
@@ -2059,12 +2261,12 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
-                  IconButton(
+                  OutlinedButton.icon(
                     icon: const Icon(Icons.refresh),
-                    tooltip: 'Actualizar métricas',
+                    label: const Text('Actualizar'),
                     onPressed: cargandoMetricas ? null : cargarMetricas,
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       esAdministrador
@@ -2371,6 +2573,167 @@ class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
 }
 
 
+class CambiarPasswordDialog extends StatefulWidget {
+  final int usuarioId;
+  final String nombreUsuario;
+
+  const CambiarPasswordDialog({
+    super.key,
+    required this.usuarioId,
+    required this.nombreUsuario,
+  });
+
+  @override
+  State<CambiarPasswordDialog> createState() => _CambiarPasswordDialogState();
+}
+
+class _CambiarPasswordDialogState extends State<CambiarPasswordDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final passwordController = TextEditingController();
+  final repetirController = TextEditingController();
+  final passwordFocusNode = FocusNode();
+  final repetirFocusNode = FocusNode();
+
+  bool cargando = false;
+  bool validarAlEscribir = false;
+  String? errorServidor;
+
+  @override
+  void dispose() {
+    passwordController.dispose();
+    repetirController.dispose();
+    passwordFocusNode.dispose();
+    repetirFocusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> guardar() async {
+    setState(() {
+      validarAlEscribir = true;
+    });
+
+    if (!_formKey.currentState!.validate()) return;
+
+    setState(() {
+      cargando = true;
+      errorServidor = null;
+    });
+
+    try {
+      final respuesta = await ApiAutenticada.put(
+        '/usuarios/${widget.usuarioId}/password',
+        {'nueva_password': passwordController.text},
+      );
+
+      if (!mounted) return;
+
+      if (respuesta.statusCode == 200) {
+        Navigator.pop(context, true);
+        return;
+      }
+
+      final resultado = decodificar(respuesta.body);
+
+      setState(() {
+        cargando = false;
+        errorServidor = erroresDe(resultado)['nueva_password'] ??
+            mensajeDe(resultado, 'No se pudo cambiar la contraseña');
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Cambiar contraseña'),
+      content: SizedBox(
+        width: 420,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Define una nueva contraseña para '${widget.nombreUsuario}'. "
+                  'Si tiene sesiones abiertas, se cerrarán y su cuenta '
+                  'quedará desbloqueada.',
+                ),
+                const SizedBox(height: 16),
+                CampoTexto(
+                  controller: passwordController,
+                  focusNode: passwordFocusNode,
+                  etiqueta: 'Nueva contraseña *',
+                  esPassword: true,
+                  validator: Validadores.password,
+                  validarAlEscribir: validarAlEscribir,
+                  errorServidor: errorServidor,
+                  onCambio: () {
+                    if (errorServidor != null) {
+                      setState(() {
+                        errorServidor = null;
+                      });
+                    }
+                  },
+                  onEnviar: (_) {
+                    repetirFocusNode.requestFocus();
+                  },
+                ),
+                RequisitosPassword(
+                  controller: passwordController,
+                  focusNode: passwordFocusNode,
+                ),
+                const SizedBox(height: 16),
+                CampoTexto(
+                  controller: repetirController,
+                  focusNode: repetirFocusNode,
+                  etiqueta: 'Confirmar contraseña *',
+                  esPassword: true,
+                  validator: (valor) => Validadores.repetirPassword(
+                    valor,
+                    passwordController.text,
+                  ),
+                  validarAlEscribir: validarAlEscribir,
+                  revalidarCuando: passwordController,
+                  accion: TextInputAction.done,
+                  onEnviar: (_) {
+                    guardar();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: cargando ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: cargando ? null : guardar,
+          child: cargando
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Guardar'),
+        ),
+      ],
+    );
+  }
+}
+
 class UsuariosPage extends StatefulWidget {
   final String usuarioActual;
   final VoidCallback alNuevo;
@@ -2546,6 +2909,7 @@ class _UsuariosPageState extends State<UsuariosPage> {
         usuario['nombre_completo'],
         usuario['usuario'],
         usuario['email'],
+        usuario['ci'],
       ];
 
       return campos.any(
@@ -2637,10 +3001,21 @@ class _UsuariosPageState extends State<UsuariosPage> {
           ),
         ),
         const SizedBox(width: 16),
-        FilledButton.icon(
-          onPressed: widget.alNuevo,
-          icon: const Icon(Icons.add),
-          label: const Text('Nuevo usuario'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            botonActualizar(
+              onPressed: cargando ? null : cargarUsuarios,
+              amplio: amplio,
+            ),
+            FilledButton.icon(
+              onPressed: widget.alNuevo,
+              icon: const Icon(Icons.add),
+              label: const Text('Nuevo usuario'),
+            ),
+          ],
         ),
       ],
     );
@@ -2697,6 +3072,129 @@ class _UsuariosPageState extends State<UsuariosPage> {
       flex: flex,
       child: Text(texto, style: estiloEncabezado),
     );
+  }
+
+  Future<void> cambiarPassword(Map<String, dynamic> usuario) async {
+    final cambiado = await showDialog<bool>(
+      context: context,
+      builder: (context) => CambiarPasswordDialog(
+        usuarioId: usuario['id'] as int,
+        nombreUsuario: (usuario['usuario'] ?? '').toString(),
+      ),
+    );
+
+    if (cambiado == true && mounted) {
+      mostrarMensaje(context, 'Contraseña actualizada correctamente');
+    }
+  }
+
+  Future<void> confirmarEliminar(Map<String, dynamic> usuario) async {
+    final colores = Theme.of(context).colorScheme;
+    final nombreUsuario = (usuario['usuario'] ?? '').toString();
+
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Eliminar usuario definitivamente'),
+        content: Text(
+          "El usuario '$nombreUsuario' y sus datos personales se borrarán "
+          'de forma permanente y no se podrán recuperar.\n\n'
+          'Solo se puede eliminar a un usuario que nunca hizo una reserva. '
+          'Si ya tiene actividad, inactiva su cuenta desde Editar para '
+          'conservar su historial.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(foregroundColor: colores.error),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmado != true || !mounted) return;
+
+    try {
+      final respuesta = await ApiAutenticada.delete(
+        '/usuarios/${usuario['id']}',
+      );
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      if (respuesta.statusCode == 200) {
+        mostrarMensaje(context, 'Usuario eliminado definitivamente');
+        cargarUsuarios();
+      } else {
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'No se pudo eliminar el usuario',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
+  Widget botonPassword(
+    Map<String, dynamic> usuario, {
+    required bool compacto,
+  }) {
+    if (compacto) {
+      return IconButton(
+        tooltip: 'Cambiar contraseña',
+        icon: const Icon(Icons.lock_reset),
+        onPressed: () => cambiarPassword(usuario),
+      );
+    }
+
+    return OutlinedButton.icon(
+      onPressed: () => cambiarPassword(usuario),
+      icon: const Icon(Icons.lock_reset, size: 18),
+      label: const Text('Contraseña'),
+    );
+  }
+
+  Widget botonEliminar(
+    Map<String, dynamic> usuario, {
+    required bool compacto,
+  }) {
+    final esCuentaPropia = usuario['usuario'] == widget.usuarioActual;
+
+    final accion = esCuentaPropia ? null : () => confirmarEliminar(usuario);
+
+    final tooltip = esCuentaPropia
+        ? 'No puedes eliminar tu propia cuenta'
+        : 'Eliminar definitivamente';
+
+    if (compacto) {
+      return IconButton(
+        tooltip: tooltip,
+        icon: const Icon(Icons.delete_forever_outlined),
+        onPressed: accion,
+      );
+    }
+
+    final boton = OutlinedButton.icon(
+      onPressed: accion,
+      icon: const Icon(Icons.delete_forever_outlined, size: 18),
+      label: const Text('Eliminar'),
+    );
+
+    if (esCuentaPropia) {
+      return Tooltip(message: tooltip, child: boton);
+    }
+
+    return boton;
   }
 
   Widget botonBaja(
@@ -2801,6 +3299,14 @@ class _UsuariosPageState extends State<UsuariosPage> {
             ),
           ),
           Expanded(
+            flex: 2,
+            child: Text(
+              (usuario['ci'] ?? '—').toString(),
+              overflow: TextOverflow.ellipsis,
+              style: estiloTexto,
+            ),
+          ),
+          Expanded(
             flex: 3,
             child: Text(
               (usuario['email'] ?? '').toString(),
@@ -2834,7 +3340,7 @@ class _UsuariosPageState extends State<UsuariosPage> {
             ),
           ),
           SizedBox(
-            width: 96,
+            width: 144,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -2843,7 +3349,8 @@ class _UsuariosPageState extends State<UsuariosPage> {
                   icon: const Icon(Icons.edit_outlined),
                   onPressed: () => widget.alEditar(usuario),
                 ),
-                botonBaja(usuario, estado, compacto: true),
+                botonPassword(usuario, compacto: true),
+                botonEliminar(usuario, compacto: true),
               ],
             ),
           ),
@@ -2871,12 +3378,13 @@ class _UsuariosPageState extends State<UsuariosPage> {
               children: [
                 celdaEncabezado('Nombre', 3),
                 celdaEncabezado('Usuario', 2),
+                celdaEncabezado('CI', 2),
                 celdaEncabezado('Correo electrónico', 3),
                 celdaEncabezado('Tipo de persona', 3),
                 celdaEncabezado('Rol de acceso', 3),
                 celdaEncabezado('Estado', 2),
                 const SizedBox(
-                  width: 96,
+                  width: 144,
                   child: Text(
                     'Acciones',
                     textAlign: TextAlign.right,
@@ -2935,7 +3443,7 @@ class _UsuariosPageState extends State<UsuariosPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '@$nombreUsuario • $tipo • $rol',
+                        '@$nombreUsuario • CI ${usuario['ci'] ?? '—'} • $tipo • $rol',
                         style: TextStyle(
                           fontSize: 13,
                           color: colores.onSurfaceVariant,
@@ -2972,7 +3480,8 @@ class _UsuariosPageState extends State<UsuariosPage> {
                         icon: const Icon(Icons.edit_outlined, size: 18),
                         label: const Text('Editar'),
                       ),
-                      botonBaja(usuario, estado, compacto: false),
+                      botonPassword(usuario, compacto: false),
+                      botonEliminar(usuario, compacto: false),
                     ],
                   ),
                 ),
@@ -3066,6 +3575,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
   late final TextEditingController usuarioController;
   late final TextEditingController emailController;
   late final TextEditingController nombreController;
+  late final TextEditingController ciController;
   late final TextEditingController carreraController;
   late final TextEditingController cursoController;
   final passwordController = TextEditingController();
@@ -3074,6 +3584,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
   final usuarioFocusNode = FocusNode();
   final emailFocusNode = FocusNode();
   final nombreFocusNode = FocusNode();
+  final ciFocusNode = FocusNode();
   final carreraFocusNode = FocusNode();
   final cursoFocusNode = FocusNode();
   final passwordFocusNode = FocusNode();
@@ -3110,6 +3621,10 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
       text: usuario?['nombre_completo']?.toString() ?? '',
     );
 
+    ciController = TextEditingController(
+      text: usuario?['ci']?.toString() ?? '',
+    );
+
     carreraController = TextEditingController(
       text: usuario?['carrera']?.toString() ?? '',
     );
@@ -3128,6 +3643,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
     usuarioController.dispose();
     emailController.dispose();
     nombreController.dispose();
+    ciController.dispose();
     carreraController.dispose();
     cursoController.dispose();
     passwordController.dispose();
@@ -3136,6 +3652,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
     usuarioFocusNode.dispose();
     emailFocusNode.dispose();
     nombreFocusNode.dispose();
+    ciFocusNode.dispose();
     carreraFocusNode.dispose();
     cursoFocusNode.dispose();
     passwordFocusNode.dispose();
@@ -3170,6 +3687,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
           nombreFocusNode,
           () => Validadores.nombreCompleto(nombreController.text),
         ),
+        (ciFocusNode, () => Validadores.ci(ciController.text)),
         (
           carreraFocusNode,
           () => esAlumno ? Validadores.carrera(carreraController.text) : null,
@@ -3207,6 +3725,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
       'usuario': usuarioController.text.trim(),
       'email': emailController.text.trim(),
       'nombre_completo': nombreController.text.trim(),
+      'ci': ciController.text.trim(),
       'tipo_persona': tipoPersona,
       'carrera': esAlumno ? carreraController.text.trim() : null,
       'curso': esAlumno ? cursoController.text.trim() : null,
@@ -3243,10 +3762,16 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
       final resultado = decodificar(respuesta.body);
 
       if (respuesta.statusCode == 200 || respuesta.statusCode == 201) {
+        final canceladas =
+            (resultado is Map ? resultado['reservas_canceladas'] : null);
+
         mostrarMensaje(
           context,
           esEdicion
-              ? 'Usuario modificado correctamente'
+              ? (canceladas is int && canceladas > 0
+                  ? 'Usuario modificado correctamente. Se cancelaron '
+                      '$canceladas solicitud(es) pendiente(s) del usuario.'
+                  : 'Usuario modificado correctamente')
               : 'Usuario registrado correctamente',
         );
 
@@ -3254,6 +3779,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
       } else {
         final focos = {
           'nombre_completo': nombreFocusNode,
+          'ci': ciFocusNode,
           'carrera': carreraFocusNode,
           'curso': cursoFocusNode,
           'usuario': usuarioFocusNode,
@@ -3277,6 +3803,8 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
               break;
             }
           }
+        } else if (erroresDe(resultado).containsKey('rol')) {
+          mostrarMensaje(context, erroresDe(resultado)['rol']!);
         } else {
           mostrarMensaje(
             context,
@@ -3437,10 +3965,27 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
           controller: nombreController,
           focusNode: nombreFocusNode,
           etiqueta: 'Nombre completo *',
+          maxLength: 100,
           validator: Validadores.nombreCompleto,
           validarAlEscribir: validarAlEscribir,
           errorServidor: erroresServidor['nombre_completo'],
           onCambio: () => limpiarError('nombre_completo'),
+          onEnviar: (_) {
+            ciFocusNode.requestFocus();
+          },
+        );
+
+        final campoCi = CampoTexto(
+          controller: ciController,
+          focusNode: ciFocusNode,
+          etiqueta: 'CI (cédula de identidad) *',
+          teclado: TextInputType.number,
+          soloNumeros: true,
+          maxLength: 10,
+          validator: Validadores.ci,
+          validarAlEscribir: validarAlEscribir,
+          errorServidor: erroresServidor['ci'],
+          onCambio: () => limpiarError('ci'),
           onEnviar: (_) {
             if (esAlumno) {
               carreraFocusNode.requestFocus();
@@ -3470,6 +4015,9 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
               if (valor != 'ALUMNO') {
                 carreraController.clear();
                 cursoController.clear();
+              } else {
+                // Un alumno no puede ser administrador.
+                rol = 'SOLICITANTE';
               }
             });
           },
@@ -3479,6 +4027,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
           controller: carreraController,
           focusNode: carreraFocusNode,
           etiqueta: 'Carrera *',
+          maxLength: 150,
           validator: Validadores.carrera,
           validarAlEscribir: validarAlEscribir,
           errorServidor: erroresServidor['carrera'],
@@ -3492,6 +4041,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
           controller: cursoController,
           focusNode: cursoFocusNode,
           etiqueta: 'Curso *',
+          maxLength: 30,
           validator: Validadores.curso,
           validarAlEscribir: validarAlEscribir,
           errorServidor: erroresServidor['curso'],
@@ -3505,6 +4055,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
           controller: usuarioController,
           focusNode: usuarioFocusNode,
           etiqueta: 'Usuario *',
+          maxLength: 50,
           validator: Validadores.usuario,
           validarAlEscribir: validarAlEscribir,
           errorServidor: erroresServidor['usuario'],
@@ -3570,10 +4121,16 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
               );
 
         final campoRol = DropdownButtonFormField<String>(
+          // La clave fuerza a reconstruir el campo cuando el rol cambia por
+          // programa (por ejemplo al elegir el tipo ALUMNO).
+          key: ValueKey('rol-$rol-$esAlumno'),
           initialValue: rol,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Rol *',
-            border: OutlineInputBorder(),
+            border: const OutlineInputBorder(),
+            helperText: esAlumno && !esCuentaPropia
+                ? 'Un alumno solo puede ser solicitante.'
+                : null,
           ),
           items: const [
             DropdownMenuItem(value: 'SOLICITANTE', child: Text('SOLICITANTE')),
@@ -3582,7 +4139,7 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
               child: Text('ADMINISTRADOR'),
             ),
           ],
-          onChanged: esCuentaPropia
+          onChanged: (esCuentaPropia || esAlumno)
               ? null
               : (valor) {
                   if (valor == null) return;
@@ -3620,6 +4177,8 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
                             tituloSeccion(context, 'Datos personales'),
                             const SizedBox(height: 16),
                             fila(ancho, campoNombre, campoTipo),
+                            const SizedBox(height: 16),
+                            fila(ancho, campoCi, const SizedBox.shrink()),
                             if (esAlumno) ...[
                               const SizedBox(height: 16),
                               Container(
@@ -3666,7 +4225,34 @@ class _FormularioUsuarioPageState extends State<FormularioUsuarioPage> {
                               ),
                             ],
                             const SizedBox(height: 16),
-                            fila(ancho, campoRol, campoEstado(ancho)),
+                            fila(
+                              ancho,
+                              campoRol,
+                              esEdicion
+                                  ? campoEstado(ancho)
+                                  : TextFormField(
+                                      enabled: false,
+                                      initialValue: 'ACTIVO',
+                                      decoration: const InputDecoration(
+                                        labelText: 'Estado',
+                                        border: OutlineInputBorder(),
+                                        helperText:
+                                            'Todo usuario nuevo se crea activo.',
+                                      ),
+                                    ),
+                            ),
+                            if (esEdicion &&
+                                estado == 'INACTIVO' &&
+                                widget.usuario!['estado'] != 'INACTIVO') ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'Al guardar, se cerrarán las sesiones abiertas de este usuario y se cancelarán sus solicitudes de reserva pendientes.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colores.error,
+                                ),
+                              ),
+                            ],
                             if (esCuentaPropia) ...[
                               const SizedBox(height: 8),
                               Text(
@@ -3985,10 +4571,21 @@ class _RecursosPageState extends State<RecursosPage> {
           ),
         ),
         const SizedBox(width: 16),
-        FilledButton.icon(
-          onPressed: widget.alNuevo,
-          icon: const Icon(Icons.add),
-          label: const Text('Nuevo recurso'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            botonActualizar(
+              onPressed: cargando ? null : cargarRecursos,
+              amplio: amplio,
+            ),
+            FilledButton.icon(
+              onPressed: widget.alNuevo,
+              icon: const Icon(Icons.add),
+              label: const Text('Nuevo recurso'),
+            ),
+          ],
         ),
       ],
     );
@@ -5532,7 +6129,8 @@ class _GestionEstadoReservasPageState
     'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
     'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
-    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+    'ENTREGADA': (Color(0xFFD7F1EF), Color(0xFF0B6B66)),
+    'DEVUELTA': (Color(0xFFEADDF7), Color(0xFF5B2A86)),
   };
 
   final busquedaController = TextEditingController();
@@ -5632,6 +6230,101 @@ class _GestionEstadoReservasPageState
     }
   }
 
+  // Registra la entrega o la devolucion del recurso. El backend guarda la
+  // fecha y hora del momento en que el administrador confirma.
+  Future<void> registrarMovimiento(
+    Map<String, dynamic> reserva, {
+    required bool entrega,
+  }) async {
+    final observacionController = TextEditingController();
+
+    final confirmado = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(entrega ? 'Registrar entrega' : 'Registrar devolución'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                entrega
+                    ? '¿Entregaste "${reserva['recurso_nombre']}" a '
+                          '${reserva['solicitante_nombre']}? Se guardará la '
+                          'fecha y hora actuales como momento de entrega.'
+                    : '¿Recibiste de vuelta "${reserva['recurso_nombre']}" de '
+                          '${reserva['solicitante_nombre']}? Se guardará la '
+                          'fecha y hora actuales como momento de devolución.',
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: observacionController,
+                maxLength: 500,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Observaciones (opcional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Volver'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(entrega ? 'Registrar entrega' : 'Registrar devolución'),
+          ),
+        ],
+      ),
+    );
+
+    final observacion = observacionController.text.trim();
+    observacionController.dispose();
+
+    if (confirmado != true || !mounted) return;
+
+    try {
+      final respuesta = await ApiAutenticada.patch(
+        '/reservas/${reserva['id']}/${entrega ? 'entregar' : 'devolver'}',
+        {'observaciones': observacion.isEmpty ? null : observacion},
+      );
+
+      if (!mounted || !SesionUsuario.activa) return;
+
+      final resultado = decodificar(respuesta.body);
+
+      if (respuesta.statusCode == 200) {
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            resultado,
+            entrega
+                ? 'Entrega registrada correctamente'
+                : 'Devolución registrada correctamente',
+          ),
+        );
+
+        cargarReservas();
+      } else {
+        mostrarMensaje(
+          context,
+          mensajeDe(resultado, 'No se pudo registrar el movimiento'),
+        );
+
+        // La reserva pudo cambiar de estado mientras tanto: se recarga.
+        cargarReservas();
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
+
   void abrirDetalles(Map<String, dynamic> reserva) {
     showDialog(
       context: context,
@@ -5664,7 +6357,7 @@ class _GestionEstadoReservasPageState
   Widget encabezado(BuildContext context, bool amplio) {
     final colores = Theme.of(context).colorScheme;
 
-    return Column(
+    final titulo = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
@@ -5682,6 +6375,18 @@ class _GestionEstadoReservasPageState
             style: TextStyle(fontSize: 15, color: colores.onSurfaceVariant),
           ),
         ],
+      ],
+    );
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: titulo),
+        const SizedBox(width: 12),
+        botonActualizar(
+          onPressed: cargando ? null : cargarReservas,
+          amplio: amplio,
+        ),
       ],
     );
   }
@@ -5758,9 +6463,14 @@ class _GestionEstadoReservasPageState
           onSelected: (_) => setState(() => filtroEstado = 'RECHAZADA'),
         ),
         ChoiceChip(
-          label: Text('Finalizadas ${contar('FINALIZADA')}'),
-          selected: filtroEstado == 'FINALIZADA',
-          onSelected: (_) => setState(() => filtroEstado = 'FINALIZADA'),
+          label: Text('Entregadas ${contar('ENTREGADA')}'),
+          selected: filtroEstado == 'ENTREGADA',
+          onSelected: (_) => setState(() => filtroEstado = 'ENTREGADA'),
+        ),
+        ChoiceChip(
+          label: Text('Devueltas ${contar('DEVUELTA')}'),
+          selected: filtroEstado == 'DEVUELTA',
+          onSelected: (_) => setState(() => filtroEstado = 'DEVUELTA'),
         ),
       ],
     );
@@ -5774,6 +6484,15 @@ class _GestionEstadoReservasPageState
   }
 
   Widget botonAccion(Map<String, dynamic> reserva) {
+    // Solicitud que nadie evaluo y a la que ya le paso la hora de fin: ya no
+    // se puede aprobar ni rechazar, solo consultar.
+    if (reserva['vencida'] == true) {
+      return OutlinedButton(
+        onPressed: () => abrirDetalles(Map<String, dynamic>.from(reserva)),
+        child: const Text('Detalles'),
+      );
+    }
+
     final pendiente = reserva['estado'] == 'PENDIENTE';
 
     if (pendiente) {
@@ -5783,17 +6502,46 @@ class _GestionEstadoReservasPageState
       );
     }
 
+    // Recurso entregado: el unico paso que sigue es registrar su devolucion.
+    if (reserva['puede_devolver'] == true) {
+      return FilledButton(
+        onPressed: () => registrarMovimiento(
+          Map<String, dynamic>.from(reserva),
+          entrega: false,
+        ),
+        child: const Text('Devolver'),
+      );
+    }
+
     // Reserva ya aprobada o rechazada, pero todavia no llego su hora de
     // inicio: el backend permite corregir la decision (ver campo
     // "puede_corregir"). Reutiliza el mismo dialogo de evaluacion, que
     // se adapta solo cuando detecta que la reserva ya tiene una
     // decision tomada.
     final puedeCorregir = reserva['puede_corregir'] == true;
+    final puedeEntregar = reserva['puede_entregar'] == true;
 
-    if (puedeCorregir) {
-      return OutlinedButton(
-        onPressed: () => abrirEvaluar(Map<String, dynamic>.from(reserva)),
-        child: const Text('Corregir'),
+    if (puedeEntregar || puedeCorregir) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (puedeEntregar)
+            FilledButton(
+              onPressed: () => registrarMovimiento(
+                Map<String, dynamic>.from(reserva),
+                entrega: true,
+              ),
+              child: const Text('Entregar'),
+            ),
+          if (puedeEntregar && puedeCorregir) const SizedBox(height: 6),
+          if (puedeCorregir)
+            OutlinedButton(
+              onPressed: () =>
+                  abrirEvaluar(Map<String, dynamic>.from(reserva)),
+              child: const Text('Corregir'),
+            ),
+        ],
       );
     }
 
@@ -5874,11 +6622,15 @@ class _GestionEstadoReservasPageState
             flex: 2,
             child: Align(
               alignment: Alignment.centerLeft,
-              child: chipEstadoReserva(estado),
+              child: estadoConAvisoVencida(
+                context,
+                chipEstadoReserva(estado),
+                reserva,
+              ),
             ),
           ),
           SizedBox(
-            width: 110,
+            width: 120,
             child: Align(
               alignment: Alignment.centerRight,
               child: botonAccion(reserva),
@@ -5913,7 +6665,7 @@ class _GestionEstadoReservasPageState
                 celdaEncabezado('Motivo', 3),
                 celdaEncabezado('Estado', 2),
                 const SizedBox(
-                  width: 110,
+                  width: 120,
                   child: Text(
                     'Acción',
                     textAlign: TextAlign.right,
@@ -6012,6 +6764,10 @@ class _GestionEstadoReservasPageState
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
             ),
+            if (reserva['vencida'] == true) ...[
+              const SizedBox(height: 12),
+              avisoSolicitudVencida(context),
+            ],
             const SizedBox(height: 12),
             Divider(height: 1, color: colores.outlineVariant),
             const SizedBox(height: 12),
@@ -6476,6 +7232,24 @@ class DetalleReservaDialog extends StatelessWidget {
                   ),
                 ),
               ),
+              if (reserva['vencida'] == true) ...[
+                const SizedBox(height: 16),
+                avisoSolicitudVencida(context),
+              ],
+              if (reserva['fecha_entrega'] != null ||
+                  reserva['fecha_devolucion'] != null) ...[
+                const SizedBox(height: 16),
+                const Text('ENTREGA Y DEVOLUCIÓN', style: estiloSeccion),
+                const SizedBox(height: 4),
+                Text(
+                  'Entregado: '
+                  '${formatearFechaHoraIso(reserva['fecha_entrega']?.toString())}',
+                ),
+                Text(
+                  'Devuelto: '
+                  '${formatearFechaHoraIso(reserva['fecha_devolucion']?.toString())}',
+                ),
+              ],
               if (observacion != null && observacion.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 Container(
@@ -6533,7 +7307,8 @@ class _MisReservasPageState extends State<MisReservasPage> {
     'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
     'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
-    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+    'ENTREGADA': (Color(0xFFD7F1EF), Color(0xFF0B6B66)),
+    'DEVUELTA': (Color(0xFFEADDF7), Color(0xFF5B2A86)),
   };
 
   final busquedaController = TextEditingController();
@@ -6735,7 +7510,7 @@ class _MisReservasPageState extends State<MisReservasPage> {
   Widget encabezado(BuildContext context, bool amplio) {
     final colores = Theme.of(context).colorScheme;
 
-    return Column(
+    final titulo = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
@@ -6753,6 +7528,18 @@ class _MisReservasPageState extends State<MisReservasPage> {
             style: TextStyle(fontSize: 15, color: colores.onSurfaceVariant),
           ),
         ],
+      ],
+    );
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: titulo),
+        const SizedBox(width: 12),
+        botonActualizar(
+          onPressed: cargando ? null : cargarReservas,
+          amplio: amplio,
+        ),
       ],
     );
   }
@@ -6834,9 +7621,14 @@ class _MisReservasPageState extends State<MisReservasPage> {
           onSelected: (_) => setState(() => filtroEstado = 'CANCELADA'),
         ),
         ChoiceChip(
-          label: Text('Finalizadas ${contar('FINALIZADA')}'),
-          selected: filtroEstado == 'FINALIZADA',
-          onSelected: (_) => setState(() => filtroEstado = 'FINALIZADA'),
+          label: Text('Entregadas ${contar('ENTREGADA')}'),
+          selected: filtroEstado == 'ENTREGADA',
+          onSelected: (_) => setState(() => filtroEstado = 'ENTREGADA'),
+        ),
+        ChoiceChip(
+          label: Text('Devueltas ${contar('DEVUELTA')}'),
+          selected: filtroEstado == 'DEVUELTA',
+          onSelected: (_) => setState(() => filtroEstado = 'DEVUELTA'),
         ),
       ],
     );
@@ -6850,7 +7642,8 @@ class _MisReservasPageState extends State<MisReservasPage> {
   }
 
   Widget botonAccion(Map<String, dynamic> reserva) {
-    final pendiente = reserva['estado'] == 'PENDIENTE';
+    final pendiente =
+        reserva['estado'] == 'PENDIENTE' && reserva['vencida'] != true;
 
     if (pendiente) {
       return OutlinedButton.icon(
@@ -6920,7 +7713,11 @@ class _MisReservasPageState extends State<MisReservasPage> {
             flex: 2,
             child: Align(
               alignment: Alignment.centerLeft,
-              child: chipEstadoReserva(estado),
+              child: estadoConAvisoVencida(
+                context,
+                chipEstadoReserva(estado),
+                reserva,
+              ),
             ),
           ),
           SizedBox(
@@ -7048,6 +7845,10 @@ class _MisReservasPageState extends State<MisReservasPage> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
             ),
+            if (reserva['vencida'] == true) ...[
+              const SizedBox(height: 12),
+              avisoSolicitudVencida(context),
+            ],
             const SizedBox(height: 12),
             Divider(height: 1, color: colores.outlineVariant),
             const SizedBox(height: 12),
@@ -7142,10 +7943,14 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
     'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
     'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
-    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+    'ENTREGADA': (Color(0xFFD7F1EF), Color(0xFF0B6B66)),
+    'DEVUELTA': (Color(0xFFEADDF7), Color(0xFF5B2A86)),
   };
 
   final recursoController = TextEditingController();
+
+  // Orientacion de la hoja para el PDF y la impresion.
+  bool hojaVertical = false;
 
   List<dynamic> reservas = [];
   bool cargando = true;
@@ -7331,6 +8136,98 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
     return valor;
   }
 
+  // Arma los datos del reporte con los filtros aplicados. Devuelve null (y
+  // avisa) si no hay nada para exportar.
+  DatosReporte? _prepararReporte() {
+    final lista = reservasFiltradas;
+
+    if (lista.isEmpty) {
+      mostrarMensaje(
+        context,
+        'No hay registros para exportar con los filtros aplicados',
+      );
+      return null;
+    }
+
+    return DatosReporte(
+      reservas: [
+        for (final reserva in lista)
+          Map<String, dynamic>.from(reserva as Map),
+      ],
+      filtros: [
+        (
+          'Fecha desde',
+          fechaDesdeAplicada == null
+              ? 'Sin definir'
+              : formatearFechaVisible(fechaDesdeAplicada!),
+        ),
+        (
+          'Fecha hasta',
+          fechaHastaAplicada == null
+              ? 'Sin definir'
+              : formatearFechaVisible(fechaHastaAplicada!),
+        ),
+        (
+          'Recurso',
+          recursoAplicado.trim().isEmpty ? 'Todos' : recursoAplicado.trim(),
+        ),
+        (
+          'Estado',
+          estadoAplicado == 'TODOS'
+              ? 'Todos'
+              : etiquetaEstadoReserva(estadoAplicado),
+        ),
+      ],
+      generadoPor: SesionUsuario.usuario ?? '',
+      generado: DateTime.now(),
+    );
+  }
+
+  Future<void> exportarExcel() async {
+    final datos = _prepararReporte();
+
+    if (datos == null) return;
+
+    try {
+      await guardarReporteExcel(datos);
+
+      if (!mounted) return;
+      mostrarMensaje(context, 'Reporte exportado a Excel correctamente');
+    } catch (e) {
+      if (!mounted) return;
+      mostrarMensaje(context, 'No se pudo exportar a Excel: $e');
+    }
+  }
+
+  Future<void> exportarPdf() async {
+    final datos = _prepararReporte();
+
+    if (datos == null) return;
+
+    try {
+      await guardarReportePdf(datos, vertical: hojaVertical);
+
+      if (!mounted) return;
+      mostrarMensaje(context, 'Reporte exportado a PDF correctamente');
+    } catch (e) {
+      if (!mounted) return;
+      mostrarMensaje(context, 'No se pudo exportar a PDF: $e');
+    }
+  }
+
+  Future<void> imprimir() async {
+    final datos = _prepararReporte();
+
+    if (datos == null) return;
+
+    try {
+      await imprimirReporte(datos, vertical: hojaVertical);
+    } catch (e) {
+      if (!mounted) return;
+      mostrarMensaje(context, 'No se pudo imprimir el reporte: $e');
+    }
+  }
+
   Future<void>  exportarCsv() async {
     final lista = reservasFiltradas;
 
@@ -7353,6 +8250,8 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
         'Hora inicio',
         'Hora fin',
         'Estado',
+        'Fecha y hora de entrega',
+        'Fecha y hora de devolucion',
         'Proposito',
       ],
       for (final reserva in lista)
@@ -7366,6 +8265,12 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
           (reserva['hora_inicio'] ?? '').toString(),
           (reserva['hora_fin'] ?? '').toString(),
           (reserva['estado'] ?? '').toString(),
+          reserva['fecha_entrega'] == null
+              ? ''
+              : formatearFechaHoraIso(reserva['fecha_entrega']?.toString()),
+          reserva['fecha_devolucion'] == null
+              ? ''
+              : formatearFechaHoraIso(reserva['fecha_devolucion']?.toString()),
           (reserva['motivo'] ?? '').toString(),
         ],
     ];
@@ -7433,10 +8338,81 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
       ],
     );
 
-    final botonExportar = FilledButton.icon(
-      onPressed: exportarCsv,
-      icon: const Icon(Icons.download),
-      label: const Text('Exportar a CSV'),
+    final botonesAccion = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: amplio ? WrapAlignment.end : WrapAlignment.start,
+      children: [
+        OutlinedButton.icon(
+          onPressed: cargando ? null : cargarReservas,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Actualizar'),
+        ),
+        FilledButton.icon(
+          onPressed: exportarExcel,
+          icon: const Icon(Icons.table_chart_outlined),
+          label: const Text('Excel'),
+        ),
+        FilledButton.icon(
+          onPressed: exportarPdf,
+          icon: const Icon(Icons.picture_as_pdf_outlined),
+          label: const Text('PDF'),
+        ),
+        OutlinedButton.icon(
+          onPressed: imprimir,
+          icon: const Icon(Icons.print_outlined),
+          label: const Text('Imprimir'),
+        ),
+        OutlinedButton.icon(
+          onPressed: exportarCsv,
+          icon: const Icon(Icons.download),
+          label: const Text('CSV'),
+        ),
+      ],
+    );
+
+    final selectorHoja = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      alignment: amplio ? WrapAlignment.end : WrapAlignment.start,
+      children: [
+        Text(
+          'Hoja del PDF e impresión:',
+          style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
+        ),
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(
+              value: false,
+              icon: Icon(Icons.crop_landscape),
+              label: Text('Horizontal'),
+            ),
+            ButtonSegment(
+              value: true,
+              icon: Icon(Icons.crop_portrait),
+              label: Text('Vertical'),
+            ),
+          ],
+          selected: {hojaVertical},
+          onSelectionChanged: (valor) {
+            setState(() {
+              hojaVertical = valor.first;
+            });
+          },
+        ),
+      ],
+    );
+
+    final botonExportar = Column(
+      crossAxisAlignment:
+          amplio ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        botonesAccion,
+        const SizedBox(height: 10),
+        selectorHoja,
+      ],
     );
 
     if (amplio) {
@@ -7445,7 +8421,7 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
         children: [
           Expanded(child: titulo),
           const SizedBox(width: 16),
-          botonExportar,
+          Flexible(child: botonExportar),
         ],
       );
     }
@@ -7518,7 +8494,8 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
         DropdownMenuItem(value: 'APROBADA', child: Text('Aprobada')),
         DropdownMenuItem(value: 'RECHAZADA', child: Text('Rechazada')),
         DropdownMenuItem(value: 'CANCELADA', child: Text('Cancelada')),
-        DropdownMenuItem(value: 'FINALIZADA', child: Text('Finalizada')),
+        DropdownMenuItem(value: 'ENTREGADA', child: Text('Entregada')),
+        DropdownMenuItem(value: 'DEVUELTA', child: Text('Devuelta')),
       ],
       onChanged: (valor) {
         if (valor == null) return;
@@ -7928,8 +8905,9 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'RECHAZO': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELACION': (Color(0xFFE7E7E7), Color(0xFF555555)),
     'CORRECCION': (Color(0xFFFFE9C7), Color(0xFF8A5A00)),
-    'FINALIZACION': (Color(0xFFE3E7FD), Color(0xFF32408F)),
     'VENCIMIENTO': (Color(0xFFE7E7E7), Color(0xFF555555)),
+    'ENTREGA': (Color(0xFFD7F1EF), Color(0xFF0B6B66)),
+    'DEVOLUCION': (Color(0xFFEADDF7), Color(0xFF5B2A86)),
   };
 
   static const Map<String, String> _etiquetaAccion = {
@@ -7938,8 +8916,9 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'RECHAZO': 'Rechazo',
     'CANCELACION': 'Cancelación',
     'CORRECCION': 'Corrección',
-    'FINALIZACION': 'Finalización',
     'VENCIMIENTO': 'Vencimiento',
+    'ENTREGA': 'Entrega',
+    'DEVOLUCION': 'Devolución',
   };
 
   static const Map<String, (Color, Color)> _coloresEstado = {
@@ -7947,7 +8926,8 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
     'APROBADA': (Color(0xFFE2F4E5), Color(0xFF1B6B2F)),
     'RECHAZADA': (Color(0xFFFCE1E1), Color(0xFFA3231F)),
     'CANCELADA': (Color(0xFFE7E7E7), Color(0xFF555555)),
-    'FINALIZADA': (Color(0xFFE3E7FD), Color(0xFF32408F)),
+    'ENTREGADA': (Color(0xFFD7F1EF), Color(0xFF0B6B66)),
+    'DEVUELTA': (Color(0xFFEADDF7), Color(0xFF5B2A86)),
   };
 
   final busquedaController = TextEditingController();
@@ -8438,14 +9418,19 @@ class _HistorialCambiosPageState extends State<HistorialCambiosPage> {
           onSelected: (_) => setState(() => accionSeleccionada = 'CORRECCION'),
         ),
         ChoiceChip(
-          label: Text('Finalizaciones ${contar('FINALIZACION')}'),
-          selected: accionSeleccionada == 'FINALIZACION',
-          onSelected: (_) => setState(() => accionSeleccionada = 'FINALIZACION'),
-        ),
-        ChoiceChip(
           label: Text('Vencimientos ${contar('VENCIMIENTO')}'),
           selected: accionSeleccionada == 'VENCIMIENTO',
           onSelected: (_) => setState(() => accionSeleccionada = 'VENCIMIENTO'),
+        ),
+        ChoiceChip(
+          label: Text('Entregas ${contar('ENTREGA')}'),
+          selected: accionSeleccionada == 'ENTREGA',
+          onSelected: (_) => setState(() => accionSeleccionada = 'ENTREGA'),
+        ),
+        ChoiceChip(
+          label: Text('Devoluciones ${contar('DEVOLUCION')}'),
+          selected: accionSeleccionada == 'DEVOLUCION',
+          onSelected: (_) => setState(() => accionSeleccionada = 'DEVOLUCION'),
         ),
       ],
     );

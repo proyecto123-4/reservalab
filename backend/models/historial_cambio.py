@@ -17,12 +17,14 @@ class AccionHistorial(str, enum.Enum):
     # Solo es posible mientras la reserva todavia no llego a su hora de
     # inicio; ver ventana_correccion_abierta() en main.py.
     CORRECCION = "CORRECCION"
-    # El sistema pasa una reserva APROBADA a FINALIZADA cuando termina su
-    # horario reservado (ver finalizar_reservas_vencidas() en main.py).
-    FINALIZACION = "FINALIZACION"
-    # Una solicitud PENDIENTE que nadie evaluo llego a su hora de inicio:
-    # el sistema la pasa a CANCELADA (ver finalizar_reservas_vencidas()).
+    # El sistema cancela solo una solicitud PENDIENTE que nadie evaluo (llego
+    # su hora de inicio) o una reserva APROBADA que nadie retiro (termino su
+    # horario). Ver finalizar_reservas_vencidas().
     VENCIMIENTO = "VENCIMIENTO"
+    # El administrador registra la entrega del recurso y, mas tarde, su
+    # devolucion (estados ENTREGADA y DEVUELTA de la reserva).
+    ENTREGA = "ENTREGA"
+    DEVOLUCION = "DEVOLUCION"
 
 
 class HistorialCambio(Base):

@@ -12,7 +12,11 @@ class EstadoReserva(str, enum.Enum):
     APROBADA = "APROBADA"
     RECHAZADA = "RECHAZADA"
     CANCELADA = "CANCELADA"
-    FINALIZADA = "FINALIZADA"
+    # El administrador entrego el recurso al solicitante (queda la fecha y
+    # hora de entrega) y despues lo recibe de vuelta (DEVUELTA).
+    ENTREGADA = "ENTREGADA"
+    DEVUELTA = "DEVUELTA"
+    
 
 
 class Reserva(Base):
@@ -44,7 +48,7 @@ class Reserva(Base):
 
     # Flujo: PENDIENTE al crearla -> APROBADA/RECHAZADA por un administrador
     # (modulo "Estado de reservas", todavia no implementado) -> CANCELADA o
-    # FINALIZADA mas adelante.
+    # ENTREGADA -> DEVUELTA mas adelante.
     estado = Column(
         EnumColumna(EstadoReserva, name="estado_reserva"),
         nullable=False,
@@ -64,6 +68,12 @@ class Reserva(Base):
     # Comentario del administrador al aprobar o rechazar (obligatorio al
     # rechazar, opcional al aprobar). Queda NULL mientras este PENDIENTE.
     observacion_administrativa = Column(String(500), nullable=True)
+
+    # Fecha y hora (UTC) en que el administrador registro la entrega del
+    # recurso y su devolucion. NULL mientras no ocurrieron.
+    fecha_entrega = Column(DateTime, nullable=True)
+    fecha_devolucion = Column(DateTime, nullable=True)
+
 
     solicitante = relationship("Usuario", foreign_keys=[solicitante_id])
     responsable = relationship("Usuario", foreign_keys=[responsable_id])
