@@ -1,12 +1,12 @@
 {
-    "name": "reservalab",
-    "short_name": "reservalab",
+    "name": "ReservaLab",
+    "short_name": "ReservaLab",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#FEF7FF",
+    "theme_color": "#6750A4",
+    "description": "Sistema de reservas de laboratorios y recursos académicos.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

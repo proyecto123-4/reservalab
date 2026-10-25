@@ -1,0 +1,41 @@
+﻿RESERVALAB - Sistema de reservas de laboratorios y recursos academicos
+Ingenieria de Software IV - Grupo 2 - Universidad Nacional de Concepcion
+Docente: Mg. Juan Benito Torres Baez
+
+COMO USAR EL SISTEMA (3 plataformas, mismos datos)
+===================================================
+
+1) WEB (no requiere instalar nada)
+   Abrir en el navegador:  https://reservalab-frontend.onrender.com
+
+2) WINDOWS (escritorio)
+   - Desde la web (en Windows) usar el boton "Descargar version de escritorio",
+     o ejecutar ReservaLab_Setup.exe y seguir los pasos (no pide administrador).
+   - Si aparece "Windows protegio su PC": clic en "Mas informacion" y luego
+     "Ejecutar de todas formas" (el instalador no esta firmado digitalmente).
+   - Abrir ReservaLab desde el escritorio o el menu Inicio.
+   - Alternativa sin instalar: descomprimir ReservaLab_Windows_portable.zip y
+     ejecutar reservalab.exe.
+
+3) MOVIL (PWA instalable)
+   - En el telefono abrir en Chrome:  https://reservalab-frontend.onrender.com
+   - Menu de los tres puntos > "Instalar aplicacion" (o "Agregar a la pantalla
+     de inicio"). Queda un icono como cualquier otra app.
+
+USUARIO DE PRUEBA
+=================
+   Administrador:  usuario  admin    contrasena  12345678
+   Solicitante:    (completar antes de entregar)
+
+IMPORTANTE
+==========
+ - Se necesita conexion a Internet: las tres versiones usan el mismo servidor
+   (https://reservalab-backend-a23w.onrender.com) y la misma base de datos.
+ - El servidor es gratuito y se "duerme" si no se usa: la primera vez puede tardar
+   entre 30 y 60 segundos en responder. Si aparece un error de conexion, esperar
+   un momento y volver a intentar. Tambien se puede "despertar" abriendo
+   https://reservalab-backend-a23w.onrender.com/docs
+
+REPOSITORIO
+===========
+   https://github.com/proyecto123-4/reservalab.git

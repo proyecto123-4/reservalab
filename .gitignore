@@ -51,3 +51,13 @@ app.*.map.json
 **/.env
 **/venv/
 **/__pycache__/
+# Instalador generado
+instalador/salida/
+instalador/ENTREGA/
+
+# Archivos de trabajo que no se suben
+_respaldos/
+*.bak_*
+aplicar_*.py
+Claude outputs/
+restaurar_estados.sql

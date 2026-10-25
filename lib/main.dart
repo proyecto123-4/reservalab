@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import 'bloqueo_pestanas.dart';
 import 'config.dart';
+import 'descarga_escritorio.dart';
 import 'exportar_reporte.dart';
 import 'sesion.dart';
 import 'validadores.dart';
@@ -756,9 +757,14 @@ class _LoginPageState extends State<LoginPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
-                        Icons.computer,
-                        size: 70,
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: Image.asset(
+                          'assets/logo.png',
+                          width: 96,
+                          height: 96,
+                          fit: BoxFit.cover,
+                        ),
                       ),
                       const SizedBox(height: 16),
                       const Text(
@@ -1729,14 +1735,16 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       tooltip: 'Cuenta',
       offset: const Offset(0, 48),
       onSelected: (valor) {
-        if (valor == 'bloquear') {
+        if (valor == 'descargar') {
+          descargarEscritorio();
+        } else if (valor == 'bloquear') {
           bloquearSesion();
         } else if (valor == 'salir') {
           cerrarSesion(context);
         }
       },
-      itemBuilder: (context) => const [
-        PopupMenuItem<String>(
+      itemBuilder: (context) => [
+        const PopupMenuItem<String>(
           value: 'bloquear',
           child: Row(
             children: [
@@ -1746,7 +1754,18 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
             ],
           ),
         ),
-        PopupMenuItem<String>(
+        if (puedeDescargarEscritorio)
+          const PopupMenuItem<String>(
+            value: 'descargar',
+            child: Row(
+              children: [
+                Icon(Icons.install_desktop),
+                SizedBox(width: 12),
+                Text('Descargar app'),
+              ],
+            ),
+          ),
+        const PopupMenuItem<String>(
           value: 'salir',
           child: Row(
             children: [
