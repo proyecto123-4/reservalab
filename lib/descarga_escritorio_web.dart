@@ -1,8 +1,7 @@
 import 'dart:js_interop';
 
-// Version portable de Windows (ZIP con reservalab.exe), publicada junto con la
-// web (carpeta web/descargas). Se descomprime y se abre reservalab.exe.
-const String _rutaDescarga = 'descargas/ReservaLab_Windows_portable.zip';
+// Instalador de Windows, publicado junto con la web (carpeta web/descargas).
+const String _rutaDescarga = 'descargas/ReservaLab_Setup.exe';
 
 extension type _Navegador._(JSObject _) implements JSObject {
   external String get userAgent;
@@ -42,10 +41,10 @@ bool get puedeDescargarEscritorio {
   }
 }
 
-// Descarga el ZIP de la version de escritorio para Windows.
+// Descarga el instalador de la version de escritorio para Windows.
 void descargarEscritorio() {
   final enlace = _documento.createElement('a');
   enlace.href = _rutaDescarga;
-  enlace.download = 'ReservaLab_Windows.zip';
+  enlace.download = 'ReservaLab_Setup.exe';
   enlace.click();
 }

@@ -1759,7 +1759,7 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
             value: 'descargar',
             child: Row(
               children: [
-                Icon(Icons.install_desktop),
+                Icon(Icons.download),
                 SizedBox(width: 12),
                 Text('Descargar app'),
               ],
