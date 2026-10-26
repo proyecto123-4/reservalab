@@ -24,8 +24,10 @@ COMO USAR EL SISTEMA (3 plataformas, mismos datos)
 
 USUARIO DE PRUEBA
 =================
-   Administrador:  usuario  admin    contrasena  12345678
-   Solicitante:    (completar antes de entregar)
+   Administrador:  usuario  admin    contrasena  12345@Admin
+   Solicitante:    usuario  emilce1  contrasena  12345@Emilce
+   Solicitante:    usuario  sara1    contrasena  12345@Sara
+   Solicitante:    usuario  adal1    contrasena  12345@Adal
 
 IMPORTANTE
 ==========
