@@ -6159,14 +6159,24 @@ class _GestionEstadoReservasPageState
   String busqueda = '';
   String filtroEstado = 'TODAS';
 
+  // Momento en que se cargaron las reservas: sirve para saber cuando llega
+  // la hora de retiro y habilitar el boton "Entregar" sin recargar.
+  DateTime cargadoEn = DateTime.now();
+  Timer? _reloj;
+
   @override
   void initState() {
     super.initState();
     cargarReservas();
+
+    _reloj = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _reloj?.cancel();
     busquedaController.dispose();
     super.dispose();
   }
@@ -6184,6 +6194,7 @@ class _GestionEstadoReservasPageState
       if (respuesta.statusCode == 200) {
         setState(() {
           reservas = decodificar(respuesta.body) as List<dynamic>;
+          cargadoEn = DateTime.now();
           cargando = false;
         });
       } else {
@@ -6538,9 +6549,19 @@ class _GestionEstadoReservasPageState
     // se adapta solo cuando detecta que la reserva ya tiene una
     // decision tomada.
     final puedeCorregir = reserva['puede_corregir'] == true;
-    final puedeEntregar = reserva['puede_entregar'] == true;
 
-    if (puedeEntregar || puedeCorregir) {
+    // La entrega solo se habilita a partir de la hora de inicio de la
+    // reserva. El servidor informa cuantos segundos faltan; aca se descuenta
+    // el tiempo transcurrido desde que se cargo la lista.
+    final segundosEspera = reserva['segundos_para_entrega'];
+    final faltan = segundosEspera is int
+        ? segundosEspera - DateTime.now().difference(cargadoEn).inSeconds
+        : 0;
+    final esperandoHora = segundosEspera is int && faltan > 0;
+    final puedeEntregar = reserva['puede_entregar'] == true ||
+        (segundosEspera is int && faltan <= 0);
+
+    if (puedeEntregar || esperandoHora || puedeCorregir) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
@@ -6553,7 +6574,22 @@ class _GestionEstadoReservasPageState
               ),
               child: const Text('Entregar'),
             ),
-          if (puedeEntregar && puedeCorregir) const SizedBox(height: 6),
+          if (esperandoHora) ...[
+            const FilledButton(
+              onPressed: null,
+              child: Text('Entregar'),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'Desde las ${reserva['hora_inicio']}',
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          if ((puedeEntregar || esperandoHora) && puedeCorregir)
+            const SizedBox(height: 6),
           if (puedeCorregir)
             OutlinedButton(
               onPressed: () =>
@@ -6639,13 +6675,34 @@ class _GestionEstadoReservasPageState
           ),
           Expanded(
             flex: 2,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: estadoConAvisoVencida(
-                context,
-                chipEstadoReserva(estado),
-                reserva,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                estadoConAvisoVencida(
+                  context,
+                  chipEstadoReserva(estado),
+                  reserva,
+                ),
+                if (reserva['fecha_entrega'] != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      'Entrega: ${formatearFechaHoraIso(reserva['fecha_entrega']?.toString())}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colores.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                if (reserva['fecha_devolucion'] != null)
+                  Text(
+                    'Devolución: ${formatearFechaHoraIso(reserva['fecha_devolucion']?.toString())}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colores.onSurfaceVariant,
+                    ),
+                  ),
+              ],
             ),
           ),
           SizedBox(
@@ -6787,6 +6844,24 @@ class _GestionEstadoReservasPageState
               const SizedBox(height: 12),
               avisoSolicitudVencida(context),
             ],
+            if (reserva['fecha_entrega'] != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Entrega: ${formatearFechaHoraIso(reserva['fecha_entrega']?.toString())}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
+            ],
+            if (reserva['fecha_devolucion'] != null)
+              Text(
+                'Devolución: ${formatearFechaHoraIso(reserva['fecha_devolucion']?.toString())}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colores.onSurfaceVariant,
+                ),
+              ),
             const SizedBox(height: 12),
             Divider(height: 1, color: colores.outlineVariant),
             const SizedBox(height: 12),
@@ -7422,19 +7497,30 @@ class _MisReservasPageState extends State<MisReservasPage> {
     final confirmado = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Cancelar solicitud de reserva'),
+        title: const Text('Cancelar reserva'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '¿Querés cancelar la solicitud de '
+                '¿Querés cancelar la reserva de '
                 '"${reserva['recurso_nombre']}" para el '
                 '${formatearFechaIso((reserva['fecha'] ?? '').toString())} de '
                 '${reserva['hora_inicio']} a ${reserva['hora_fin']}? '
                 'Esta acción no se puede deshacer.',
               ),
+              if (reserva['estado'] == 'APROBADA' &&
+                  reserva['cancelar_hasta'] != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Podés cancelarla hasta el ${reserva['cancelar_hasta']}.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colores.onSurfaceVariant,
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               TextField(
                 controller: motivoController,
@@ -7479,16 +7565,26 @@ class _MisReservasPageState extends State<MisReservasPage> {
       if (!mounted || !SesionUsuario.activa) return;
 
       if (respuesta.statusCode == 200) {
-        mostrarMensaje(context, 'Solicitud cancelada correctamente');
+        mostrarMensaje(
+          context,
+          mensajeDe(
+            decodificar(respuesta.body),
+            'Reserva cancelada correctamente',
+          ),
+        );
         cargarReservas();
       } else {
         mostrarMensaje(
           context,
           mensajeDe(
             decodificar(respuesta.body),
-            'No se pudo cancelar la solicitud',
+            'No se pudo cancelar la reserva',
           ),
         );
+
+        // El plazo pudo vencer mientras tanto: se recarga para actualizar
+        // los botones.
+        cargarReservas();
       }
     } catch (e) {
       if (!mounted) return;
@@ -7661,24 +7757,60 @@ class _MisReservasPageState extends State<MisReservasPage> {
   }
 
   Widget botonAccion(Map<String, dynamic> reserva) {
-    final pendiente =
-        reserva['estado'] == 'PENDIENTE' && reserva['vencida'] != true;
+    final colores = Theme.of(context).colorScheme;
+    final aprobada = reserva['estado'] == 'APROBADA';
+    final limite = reserva['cancelar_hasta']?.toString();
 
-    if (pendiente) {
-      return OutlinedButton.icon(
+    // Se puede cancelar una solicitud pendiente, o una reserva aprobada
+    // mientras no haya vencido el plazo que calcula el servidor.
+    if (reserva['puede_cancelar'] == true) {
+      final botonCancelar = OutlinedButton.icon(
         onPressed: () => confirmarCancelar(Map<String, dynamic>.from(reserva)),
         icon: const Icon(Icons.cancel_outlined, size: 18),
         label: const Text('Cancelar'),
-        style: OutlinedButton.styleFrom(
-          foregroundColor: Theme.of(context).colorScheme.error,
-        ),
+        style: OutlinedButton.styleFrom(foregroundColor: colores.error),
+      );
+
+      if (!aprobada || limite == null) return botonCancelar;
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          botonCancelar,
+          const SizedBox(height: 2),
+          Text(
+            'Hasta el $limite',
+            textAlign: TextAlign.end,
+            style: TextStyle(fontSize: 11, color: colores.onSurfaceVariant),
+          ),
+        ],
       );
     }
 
-    return OutlinedButton(
+    final botonDetalles = OutlinedButton(
       onPressed: () => abrirDetalles(Map<String, dynamic>.from(reserva)),
       child: const Text('Detalles'),
     );
+
+    // Aprobada pero con el plazo de cancelacion vencido: se avisa.
+    if (aprobada && limite != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          botonDetalles,
+          const SizedBox(height: 2),
+          Text(
+            'Plazo para cancelar vencido',
+            textAlign: TextAlign.end,
+            style: TextStyle(fontSize: 11, color: colores.onSurfaceVariant),
+          ),
+        ],
+      );
+    }
+
+    return botonDetalles;
   }
 
   Widget filaTabla(BuildContext context, Map<String, dynamic> reserva) {
@@ -7988,6 +8120,13 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
   String recursoAplicado = '';
   String estadoAplicado = 'TODOS';
 
+  // Mensaje de error de los filtros de fecha (ambas son obligatorias).
+  String? errorFechas;
+
+  // El reporte solo se genera cuando se aplico un rango completo.
+  bool get rangoAplicado =>
+      fechaDesdeAplicada != null && fechaHastaAplicada != null;
+
   @override
   void initState() {
     super.initState();
@@ -8064,6 +8203,7 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
 
     setState(() {
       fechaDesde = seleccionada;
+      errorFechas = null;
     });
   }
 
@@ -8081,13 +8221,32 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
 
     setState(() {
       fechaHasta = seleccionada;
+      errorFechas = null;
     });
   }
 
   void aplicarFiltros() {
     FocusScope.of(context).unfocus();
 
+    if (fechaDesde == null || fechaHasta == null) {
+      setState(() {
+        errorFechas =
+            'Debés seleccionar la fecha desde y la fecha hasta para '
+            'generar el reporte.';
+      });
+      return;
+    }
+
+    if (fechaHasta!.isBefore(fechaDesde!)) {
+      setState(() {
+        errorFechas =
+            'La fecha hasta no puede ser anterior a la fecha desde.';
+      });
+      return;
+    }
+
     setState(() {
+      errorFechas = null;
       fechaDesdeAplicada = fechaDesde;
       fechaHastaAplicada = fechaHasta;
       recursoAplicado = recursoBuscado;
@@ -8099,6 +8258,7 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
     recursoController.clear();
 
     setState(() {
+      errorFechas = null;
       fechaDesde = null;
       fechaHasta = null;
       recursoBuscado = '';
@@ -8112,6 +8272,9 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
   }
 
   List<dynamic> get reservasFiltradas {
+    // Sin rango de fechas aplicado no se muestra ni se exporta nada.
+    if (!rangoAplicado) return [];
+
     final texto = recursoAplicado.trim().toLowerCase();
 
     final lista = reservas.where((reserva) {
@@ -8158,6 +8321,15 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
   // Arma los datos del reporte con los filtros aplicados. Devuelve null (y
   // avisa) si no hay nada para exportar.
   DatosReporte? _prepararReporte() {
+    if (!rangoAplicado) {
+      mostrarMensaje(
+        context,
+        'Para exportar, seleccioná la fecha desde y la fecha hasta y '
+        'presioná "Filtrar reporte".',
+      );
+      return null;
+    }
+
     final lista = reservasFiltradas;
 
     if (lista.isEmpty) {
@@ -8248,6 +8420,15 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
   }
 
   Future<void>  exportarCsv() async {
+    if (!rangoAplicado) {
+      mostrarMensaje(
+        context,
+        'Para exportar, seleccioná la fecha desde y la fecha hasta y '
+        'presioná "Filtrar reporte".',
+      );
+      return;
+    }
+
     final lista = reservasFiltradas;
 
     if (lista.isEmpty) {
@@ -8462,12 +8643,12 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
       onTap: seleccionarFechaDesde,
       child: InputDecorator(
         decoration: const InputDecoration(
-          labelText: 'Fecha desde',
+          labelText: 'Fecha desde *',
           border: OutlineInputBorder(),
           suffixIcon: Icon(Icons.calendar_today_outlined),
         ),
         child: Text(
-          fechaDesde == null ? 'Sin definir' : formatearFechaVisible(fechaDesde!),
+          fechaDesde == null ? 'Seleccionar' : formatearFechaVisible(fechaDesde!),
         ),
       ),
     );
@@ -8476,12 +8657,12 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
       onTap: seleccionarFechaHasta,
       child: InputDecorator(
         decoration: const InputDecoration(
-          labelText: 'Fecha hasta',
+          labelText: 'Fecha hasta *',
           border: OutlineInputBorder(),
           suffixIcon: Icon(Icons.calendar_today_outlined),
         ),
         child: Text(
-          fechaHasta == null ? 'Sin definir' : formatearFechaVisible(fechaHasta!),
+          fechaHasta == null ? 'Seleccionar' : formatearFechaVisible(fechaHasta!),
         ),
       ),
     );
@@ -8578,6 +8759,13 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
             ),
             const SizedBox(height: 16),
             campos,
+            if (errorFechas != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                errorFechas!,
+                style: TextStyle(color: colores.error, fontSize: 13),
+              ),
+            ],
             const SizedBox(height: 16),
             Wrap(
               alignment: WrapAlignment.end,
@@ -8854,9 +9042,13 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
         padding: const EdgeInsets.symmetric(vertical: 48),
         child: Center(
           child: Text(
-            reservas.isEmpty
-                ? 'No hay reservas registradas'
-                : 'No se encontraron registros para los filtros aplicados',
+            !rangoAplicado
+                ? 'Seleccioná la fecha desde y la fecha hasta y presioná '
+                    '"Filtrar reporte" para generar el reporte.'
+                : reservas.isEmpty
+                    ? 'No hay reservas registradas'
+                    : 'No se encontraron registros para los filtros '
+                        'aplicados',
           ),
         ),
       );

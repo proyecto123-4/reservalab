@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:excel/excel.dart' as xl;
 import 'package:file_saver/file_saver.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -36,6 +37,31 @@ class DatosReporte {
     required this.generadoPor,
     required this.generado,
   });
+}
+
+// Membrete institucional que va al comienzo de los PDF, la impresion y el
+// Excel (observacion del profesor: "ponerle un membrete a los archivos
+// exportables").
+const String _membreteUniversidad = 'UNIVERSIDAD NACIONAL DE CONCEPCIÓN';
+const String _membreteFacultad =
+    'FACULTAD DE CIENCIAS ECONÓMICAS Y ADMINISTRATIVAS';
+const String _membreteDireccion =
+    'Ruta PY-05 «Gral. Bernardino Caballero» Km 210 - Concepción, Paraguay';
+const String _membreteContacto = 'Tel.: 0981 860 090  |  fcea-unc.edu.py';
+
+// Los logos se leen una sola vez desde los assets.
+pw.MemoryImage? _logoUnc;
+pw.MemoryImage? _logoFcea;
+
+Future<pw.MemoryImage?> _cargarLogo(String ruta) async {
+  try {
+    final datos = await rootBundle.load(ruta);
+
+    return pw.MemoryImage(datos.buffer.asUint8List());
+  } catch (_) {
+    // Si el logo no se pudo leer, el membrete se arma igual, sin imagen.
+    return null;
+  }
 }
 
 String _texto(dynamic valor) => (valor ?? '').toString();
@@ -167,11 +193,40 @@ Future<Uint8List> generarExcel(DatosReporte datos) async {
   // Columnas que van centradas (numero, fechas, horas y estado).
   const centradas = {0, 6, 7, 8, 9, 10, 11};
 
+  // Membrete institucional (filas de texto arriba de la tabla).
+  final estiloTitulo = xl.CellStyle(bold: true, fontSize: 14);
+  final estiloSubtitulo = xl.CellStyle(bold: true, fontSize: 11);
+
+  hoja.appendRow([xl.TextCellValue(_membreteUniversidad)]);
+  hoja.appendRow([xl.TextCellValue(_membreteFacultad)]);
+  hoja.appendRow([xl.TextCellValue(_membreteDireccion)]);
+  hoja.appendRow([xl.TextCellValue(_membreteContacto)]);
+  hoja.appendRow([xl.TextCellValue('')]);
+  hoja.appendRow([xl.TextCellValue('Reporte de reservas - ReservaLab')]);
+  hoja.appendRow([
+    xl.TextCellValue(
+      'Generado el ${_fechaGeneracion(datos.generado)} por '
+      '${datos.generadoPor}',
+    ),
+  ]);
+  hoja.appendRow([xl.TextCellValue('')]);
+
+  hoja.cell(xl.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0))
+      .cellStyle = estiloTitulo;
+  hoja.cell(xl.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 1))
+      .cellStyle = estiloSubtitulo;
+  hoja.cell(xl.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 5))
+      .cellStyle = estiloSubtitulo;
+
+  // La tabla empieza despues del membrete.
+  final filaTitulos = hoja.maxRows;
+
   hoja.appendRow([for (final e in encabezados) xl.TextCellValue(e)]);
 
   for (var c = 0; c < encabezados.length; c++) {
-    hoja.cell(xl.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
-        .cellStyle = _estiloExcel(encabezado: true);
+    hoja.cell(
+      xl.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: filaTitulos),
+    ).cellStyle = _estiloExcel(encabezado: true);
   }
 
   for (var i = 0; i < datos.reservas.length; i++) {
@@ -195,7 +250,10 @@ Future<Uint8List> generarExcel(DatosReporte datos) async {
 
     for (var c = 0; c < encabezados.length; c++) {
       hoja.cell(
-        xl.CellIndex.indexByColumnRow(columnIndex: c, rowIndex: i + 1),
+        xl.CellIndex.indexByColumnRow(
+          columnIndex: c,
+          rowIndex: filaTitulos + 1 + i,
+        ),
       ).cellStyle = _estiloExcel(centrado: centradas.contains(c));
     }
   }
@@ -294,10 +352,23 @@ final PdfColor _moradoClaro = PdfColor.fromInt(0xFFEADDFF);
 // En hoja vertical no entran diez columnas: se juntan datos relacionados en
 // la misma celda (recurso y ubicacion, fecha y horario, entrega y
 // devolucion) y la letra baja un poco.
+//
+// "formato" es el tamano de papel elegido (en la impresion puede cambiar
+// desde el dialogo del sistema): el contenido se reparte segun ese tamano y
+// su orientacion.
 Future<Uint8List> generarPdf(
   DatosReporte datos, {
   bool vertical = false,
+  PdfPageFormat? formato,
 }) async {
+  final PdfPageFormat pagina = formato ??
+      (vertical ? PdfPageFormat.a4 : PdfPageFormat.a4.landscape);
+
+  vertical = pagina.height > pagina.width;
+
+  _logoUnc ??= await _cargarLogo('assets/logo_unc.png');
+  _logoFcea ??= await _cargarLogo('assets/logo_fcea.png');
+
   final documento = pw.Document(
     title: 'Reporte de reservas',
     author: 'ReservaLab',
@@ -437,19 +508,90 @@ Future<Uint8List> generarPdf(
 
   documento.addPage(
     pw.MultiPage(
-      pageFormat: vertical ? PdfPageFormat.a4 : PdfPageFormat.a4.landscape,
-      margin: pw.EdgeInsets.all(vertical ? 24 : 28),
+      pageFormat: pagina,
+      // Margen inferior mayor: asi el pie con el numero de pagina queda
+      // dentro del area imprimible tambien en hoja vertical.
+      margin: pw.EdgeInsets.fromLTRB(28, 28, 28, vertical ? 46 : 40),
       maxPages: 2000,
       footer: (contexto) => pw.Container(
-        alignment: pw.Alignment.centerRight,
-        margin: const pw.EdgeInsets.only(top: 8),
-        child: pw.Text(
-          'ReservaLab - Página ${contexto.pageNumber} de '
-          '${contexto.pagesCount}',
-          style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
+        width: double.infinity,
+        margin: const pw.EdgeInsets.only(top: 10),
+        padding: const pw.EdgeInsets.only(top: 4),
+        decoration: const pw.BoxDecoration(
+          border: pw.Border(
+            top: pw.BorderSide(color: PdfColors.grey400, width: 0.5),
+          ),
+        ),
+        child: pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text(
+              'ReservaLab',
+              style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
+            ),
+            pw.Text(
+              'Página ${contexto.pageNumber} de ${contexto.pagesCount}',
+              style: pw.TextStyle(
+                fontSize: 9,
+                fontWeight: pw.FontWeight.bold,
+                color: PdfColors.grey800,
+              ),
+            ),
+          ],
         ),
       ),
       build: (contexto) => [
+        // Membrete institucional.
+        pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.center,
+          children: [
+            _logoUnc != null
+                ? pw.Image(_logoUnc!, width: 56, height: 56)
+                : pw.SizedBox(width: 56, height: 56),
+            pw.SizedBox(width: 12),
+            pw.Expanded(
+              child: pw.Column(
+                children: [
+                  pw.Text(
+                    _limpiar(_membreteUniversidad),
+                    textAlign: pw.TextAlign.center,
+                    style: pw.TextStyle(
+                      fontSize: vertical ? 12 : 14,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.SizedBox(height: 2),
+                  pw.Text(
+                    _limpiar(_membreteFacultad),
+                    textAlign: pw.TextAlign.center,
+                    style: pw.TextStyle(
+                      fontSize: vertical ? 9.5 : 11,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
+                  ),
+                  pw.SizedBox(height: 3),
+                  pw.Text(
+                    _limpiar(_membreteDireccion),
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(fontSize: 8),
+                  ),
+                  pw.Text(
+                    _limpiar(_membreteContacto),
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(fontSize: 8),
+                  ),
+                ],
+              ),
+            ),
+            pw.SizedBox(width: 12),
+            _logoFcea != null
+                ? pw.Image(_logoFcea!, width: 56, height: 56)
+                : pw.SizedBox(width: 56, height: 56),
+          ],
+        ),
+        pw.SizedBox(height: 6),
+        pw.Divider(color: _morado, thickness: 1.5),
+        pw.SizedBox(height: 8),
         pw.Text(
           'Reporte de reservas',
           style: pw.TextStyle(
@@ -527,11 +669,16 @@ Future<void> imprimirReporte(
   DatosReporte datos, {
   bool vertical = false,
 }) async {
-  final bytes = await generarPdf(datos, vertical: vertical);
-
   await Printing.layoutPdf(
     name: _nombreArchivo('reporte_reservas', datos.generado),
     format: vertical ? PdfPageFormat.a4 : PdfPageFormat.a4.landscape,
-    onLayout: (formato) async => bytes,
+    // Se vuelve a armar el documento con el tamano y la orientacion del
+    // papel elegido en el dialogo de impresion, para que el contenido se
+    // ajuste a la hoja.
+    onLayout: (formato) => generarPdf(
+      datos,
+      vertical: vertical,
+      formato: formato,
+    ),
   );
 }

@@ -1112,6 +1112,18 @@ def ahora_local() -> datetime:
 # ya ENTREGADA sigue ocupandolo hasta que se devuelve).
 ESTADOS_QUE_OCUPAN = (EstadoReserva.APROBADA, EstadoReserva.ENTREGADA)
 
+# Plazo para que el SOLICITANTE cancele una reserva ya APROBADA (observacion
+# del profesor: "poner un tiempo maximo para cancelar"):
+#  - se puede cancelar hasta 2 horas antes de la hora de inicio, sin importar
+#    con cuanta anticipacion o a que hora se hizo la reserva.
+#  - si al crearla ya faltaba menos de 2 horas para el inicio, se puede
+#    cancelar durante 10 minutos despues de haberla solicitado.
+# Las solicitudes PENDIENTES no ocupan el recurso: se pueden cancelar sin plazo.
+# El administrador no tiene este limite: puede corregir (rechazar) una
+# aprobacion hasta la hora de inicio.
+CANCELACION_HORAS_ANTES = 2
+CANCELACION_GRACIA_MINUTOS = 10
+
 
 def ventana_correccion_abierta(reserva: Reserva) -> bool:
     """
@@ -1136,6 +1148,58 @@ def solicitud_vencida(reserva: Reserva) -> bool:
     fin = datetime.combine(reserva.fecha, reserva.hora_fin)
 
     return ahora_local() >= fin
+
+
+def fecha_solicitud_local(reserva: Reserva) -> datetime:
+    """fecha_solicitud se guarda en UTC: se pasa a la hora de Paraguay."""
+    return reserva.fecha_solicitud + ZONA_PARAGUAY.utcoffset(None)
+
+
+def limite_cancelacion(reserva: Reserva) -> datetime:
+    """
+    Ultimo momento en que el solicitante puede cancelar una reserva
+    APROBADA (ver CANCELACION_*). Nunca es posterior a la hora de inicio.
+    """
+    inicio = datetime.combine(reserva.fecha, reserva.hora_inicio)
+    creada = fecha_solicitud_local(reserva)
+
+    plazo = inicio - timedelta(hours=CANCELACION_HORAS_ANTES)
+    gracia = min(
+        creada + timedelta(minutes=CANCELACION_GRACIA_MINUTOS),
+        inicio
+    )
+
+    return max(plazo, gracia)
+
+
+def solicitante_puede_cancelar(reserva: Reserva) -> bool:
+    if reserva.estado == EstadoReserva.PENDIENTE:
+        return not solicitud_vencida(reserva)
+
+    if reserva.estado == EstadoReserva.APROBADA:
+        return ahora_local() <= limite_cancelacion(reserva)
+
+    return False
+
+
+def segundos_para_entrega(reserva: Reserva) -> int | None:
+    """
+    Si la reserva esta APROBADA, es de hoy y todavia no llego su hora de
+    inicio, devuelve cuantos segundos faltan para poder entregar el recurso.
+    En cualquier otro caso devuelve None.
+    """
+    if reserva.estado != EstadoReserva.APROBADA:
+        return None
+
+    ahora = ahora_local()
+
+    if reserva.fecha != ahora.date():
+        return None
+
+    inicio = datetime.combine(reserva.fecha, reserva.hora_inicio)
+    faltan = (inicio - ahora).total_seconds()
+
+    return int(math.ceil(faltan)) if faltan > 0 else None
 
 
 def representar_reserva(reserva: Reserva) -> dict:
@@ -1172,13 +1236,24 @@ def representar_reserva(reserva: Reserva) -> dict:
             reserva.fecha_devolucion.isoformat() + "Z"
             if reserva.fecha_devolucion else None
         ),
-        # El recurso solo se puede entregar el dia de la reserva y mientras
-        # la reserva este aprobada; solo se puede devolver lo entregado.
+        # El recurso solo se puede entregar el dia de la reserva, a partir de
+        # la hora de inicio y mientras la reserva este aprobada; solo se
+        # puede devolver lo entregado.
         "puede_entregar": (
             reserva.estado == EstadoReserva.APROBADA
             and reserva.fecha == ahora_local().date()
+            and segundos_para_entrega(reserva) is None
         ),
+        # Si es de hoy pero todavia no es la hora de retiro: segundos que
+        # faltan (el frontend muestra el boton deshabilitado hasta entonces).
+        "segundos_para_entrega": segundos_para_entrega(reserva),
         "puede_devolver": reserva.estado == EstadoReserva.ENTREGADA,
+        # Cancelacion por parte del solicitante (ver CANCELACION_*).
+        "puede_cancelar": solicitante_puede_cancelar(reserva),
+        "cancelar_hasta": (
+            limite_cancelacion(reserva).strftime("%d/%m/%Y %H:%M")
+            if reserva.estado == EstadoReserva.APROBADA else None
+        ),
         # True si es una solicitud PENDIENTE a la que ya le paso la hora de
         # fin sin que se evaluara: no se puede aprobar ni rechazar.
         "vencida": solicitud_vencida(reserva),
@@ -1634,7 +1709,8 @@ def entregar_reserva(
             detail="Solo se puede entregar una reserva que esté aprobada"
         )
 
-    hoy = ahora_local().date()
+    ahora = ahora_local()
+    hoy = ahora.date()
 
     if reserva.fecha != hoy:
         raise HTTPException(
@@ -1642,6 +1718,16 @@ def entregar_reserva(
             detail=(
                 "La entrega solo se puede registrar el día de la reserva "
                 f"({reserva.fecha.strftime('%d/%m/%Y')})."
+            )
+        )
+
+    if ahora.time() < reserva.hora_inicio:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Todavía no es la hora de retiro: la entrega se puede "
+                "registrar a partir de las "
+                f"{reserva.hora_inicio.strftime('%H:%M')}."
             )
         )
 
@@ -1798,10 +1884,31 @@ def cancelar_reserva(
             detail="No puedes cancelar una reserva que no es tuya"
         )
 
-    if reserva.estado != EstadoReserva.PENDIENTE:
+    if reserva.estado not in (EstadoReserva.PENDIENTE, EstadoReserva.APROBADA):
         raise HTTPException(
             status_code=400,
-            detail="Solo se pueden cancelar solicitudes pendientes"
+            detail=(
+                "Solo se pueden cancelar solicitudes pendientes o reservas "
+                "aprobadas que todavía no fueron entregadas"
+            )
+        )
+
+    if not solicitante_puede_cancelar(reserva):
+        if reserva.estado == EstadoReserva.APROBADA:
+            limite = limite_cancelacion(reserva)
+
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Ya no se puede cancelar esta reserva: el plazo venció el "
+                    f"{limite.strftime('%d/%m/%Y a las %H:%M')}. Si necesitás "
+                    "anularla, comunicate con un administrador."
+                )
+            )
+
+        raise HTTPException(
+            status_code=400,
+            detail="Esta solicitud ya venció y no se puede cancelar"
         )
 
     # El solicitante cancela su propia solicitud: no interviene ningun
@@ -1830,7 +1937,7 @@ def cancelar_reserva(
     )
 
     return {
-        "mensaje": "Solicitud cancelada correctamente",
+        "mensaje": "Reserva cancelada correctamente",
         **representar_reserva(reserva)
     }
 
