@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "reservalab" "\0"
+            VALUE "CompanyName", "Grupo 2 - Ingenieria de Software IV (UNC)" "\0"
+            VALUE "FileDescription", "ReservaLab - Reservas de laboratorios y recursos academicos" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "reservalab" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Grupo 2 - Universidad Nacional de Concepcion." "\0"
             VALUE "OriginalFilename", "reservalab.exe" "\0"
-            VALUE "ProductName", "reservalab" "\0"
+            VALUE "ProductName", "ReservaLab" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
