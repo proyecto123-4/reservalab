@@ -51,6 +51,9 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
 
+  # Para empaquetar la app de Windows (MSIX) y publicarla en Microsoft Store.
+  msix: ^3.18.0
+
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 
@@ -97,3 +100,15 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# Paquete para Microsoft Store (se crea con instalador\crear_msix.bat).
+msix_config:
+  display_name: ReservaLab
+  publisher_display_name: ReservaLab
+  identity_name: ReservaLab.ReservaLab
+  publisher: CN=68CAC6FA-E3EA-4662-91DB-E879FE877FA2
+  msix_version: 1.0.0.0
+  logo_path: assets\logo.png
+  capabilities: internetClient
+  languages: es-ES
+  store: true
