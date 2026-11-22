@@ -26,6 +26,8 @@ from auth import (
     usuario_actual,
     crear_sesion,
     ahora_utc,
+    cerrar_sesiones_usuario,
+    registrar_cierre,
 )
 from validaciones import (
     ErrorCampo,
@@ -701,9 +703,13 @@ def modificar_usuario(
             print(f"[BAJA LOGICA] {admin.usuario} reactivo a {usuario.usuario}")
 
     if cerrar_sesiones and not es_cuenta_propia:
-        sesiones_cerradas = db.query(Sesion).filter(
-            Sesion.usuario_id == usuario.id
-        ).delete()
+        sesiones_cerradas = cerrar_sesiones_usuario(
+            db,
+            usuario.id,
+            "baja"
+            if usuario.estado == EstadoUsuario.INACTIVO
+            else "cuenta_modificada"
+        )
 
         print(f"[SESIONES] cerradas de {usuario.usuario}: {sesiones_cerradas}")
 
@@ -768,9 +774,9 @@ def cambiar_estado_usuario(
     usuario.estado = datos.estado
 
     if datos.estado == EstadoUsuario.INACTIVO:
-        sesiones_cerradas = db.query(Sesion).filter(
-            Sesion.usuario_id == usuario.id
-        ).delete()
+        sesiones_cerradas = cerrar_sesiones_usuario(
+            db, usuario.id, "baja"
+        )
 
         print(
             f"[BAJA LOGICA] {admin.usuario} dio de baja a {usuario.usuario}; "
@@ -826,9 +832,9 @@ def cambiar_password_usuario(
     sesiones_cerradas = 0
 
     if usuario.id != admin.id:
-        sesiones_cerradas = db.query(Sesion).filter(
-            Sesion.usuario_id == usuario.id
-        ).delete()
+        sesiones_cerradas = cerrar_sesiones_usuario(
+            db, usuario.id, "password_admin"
+        )
 
     db.commit()
 
@@ -900,7 +906,7 @@ def eliminar_usuario(
     persona = usuario.persona
 
     try:
-        db.query(Sesion).filter(Sesion.usuario_id == usuario.id).delete()
+        cerrar_sesiones_usuario(db, usuario.id, "eliminada")
         db.delete(usuario)
         db.flush()
 
@@ -2058,10 +2064,9 @@ def login(
 
     persona = usuario.persona
 
-    db.query(Sesion).filter(
-        Sesion.usuario_id == usuario.id,
-        Sesion.expira_en < ahora_utc()
-    ).delete()
+    cerrar_sesiones_usuario(
+        db, usuario.id, "expirada", solo_vencidas=True
+    )
 
     token, sesion = crear_sesion(db, usuario)
 
@@ -2093,6 +2098,9 @@ def logout(
     sesion: Sesion = Depends(sesion_valida),
     db: Session = Depends(get_db)
 ):
+    # Cada navegador o aplicacion tiene su propia sesion: se cierra solo esta
+    # (la comparten las pestanas del mismo navegador, que se enteran).
+    registrar_cierre(sesion, "otra_ventana")
     db.delete(sesion)
     db.commit()
 
@@ -2234,9 +2242,7 @@ def restablecer_password(
     usuario.reset_token = None
     usuario.reset_token_expira = None
 
-    db.query(Sesion).filter(
-        Sesion.usuario_id == usuario.id
-    ).delete()
+    cerrar_sesiones_usuario(db, usuario.id, "password_restablecida")
 
     db.commit()
 

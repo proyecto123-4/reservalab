@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:js_interop';
 
 // Canal de mensajes entre pestañas del mismo navegador (BroadcastChannel).
@@ -32,7 +33,10 @@ class BloqueoPestanas {
   static void escuchar({
     required void Function() alBloquear,
     required void Function() alCerrar,
+    void Function()? alDesbloquear,
     void Function()? alActividad,
+    void Function()? alPedirSesion,
+    void Function(Map<String, dynamic> datos)? alRecibirSesion,
   }) {
     final canal = _obtenerCanal();
 
@@ -43,10 +47,22 @@ class BloqueoPestanas {
 
       if (mensaje == 'bloquear') {
         alBloquear();
+      } else if (mensaje == 'desbloquear') {
+        alDesbloquear?.call();
       } else if (mensaje == 'cerrar') {
         alCerrar();
       } else if (mensaje == 'actividad') {
         alActividad?.call();
+      } else if (mensaje == 'pedir_sesion') {
+        alPedirSesion?.call();
+      } else if (mensaje is String && mensaje.startsWith('sesion:')) {
+        try {
+          final datos = jsonDecode(mensaje.substring(7));
+
+          if (datos is Map<String, dynamic>) alRecibirSesion?.call(datos);
+        } catch (_) {
+          // Mensaje mal formado: se ignora.
+        }
       }
     }).toJS;
   }
@@ -62,10 +78,22 @@ class BloqueoPestanas {
   // Avisa a las otras pestañas que esta se acaba de bloquear.
   static void avisarBloqueo() => _enviar('bloquear');
 
+  // Avisa a las otras pestañas que esta se acaba de desbloquear.
+  static void avisarDesbloqueo() => _enviar('desbloquear');
+
   // Avisa a las otras pestañas que en esta se cerró la sesión.
   static void avisarCierre() => _enviar('cerrar');
 
   // Avisa a las otras pestañas que el usuario esta usando el sistema, para
   // que no se bloqueen por inactividad mientras se trabaja en otra pestaña.
   static void avisarActividad() => _enviar('actividad');
+
+  // Una pestana sin sesion pregunta si otra pestana del navegador ya tiene
+  // una abierta, para entrar con esa misma (una sola sesion por navegador).
+  static void pedirSesion() => _enviar('pedir_sesion');
+
+  // Comparte la sesion abierta con las demas pestanas (al iniciar sesion o
+  // cuando otra pestana la pide).
+  static void compartirSesion(Map<String, dynamic> datos) =>
+      _enviar('sesion:${jsonEncode(datos)}');
 }

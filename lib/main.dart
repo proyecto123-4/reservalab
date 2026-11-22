@@ -51,10 +51,29 @@ void main() {
     alCerrar: () {
       cerrarSesionPorOtraPestana();
     },
+    // Se desbloqueó en otra pestaña: esta también se desbloquea al instante.
+    alDesbloquear: () {
+      if (SesionUsuario.activa &&
+          SesionUsuario.bloqueada &&
+          PantallaBloqueoPage.cerrarDesdeFuera?.call() == true) {
+        SesionUsuario.bloqueada = false;
+        SesionUsuario.registrarActividad();
+      }
+    },
     // El usuario esta trabajando en otra pestaña: esta no cuenta como
     // inactiva.
     alActividad: () {
       SesionUsuario.registrarActividad();
+    },
+    // Una pestana nueva pregunta si ya hay una sesion abierta: se le da la
+    // misma (una sola sesion por navegador, compartida entre pestanas).
+    alPedirSesion: () {
+      if (SesionUsuario.activa) {
+        BloqueoPestanas.compartirSesion(SesionUsuario.comoMapa());
+      }
+    },
+    alRecibirSesion: (datos) {
+      adoptarSesionDeOtraPestana(datos);
     },
   );
 
@@ -148,11 +167,44 @@ class _GuardaInactividadState extends State<GuardaInactividad> {
     _consultando = true;
 
     try {
-      await ApiAutenticada.get('/sesion');
+      final respuesta = await ApiAutenticada.get('/sesion');
+
+      if (respuesta.statusCode == 423) {
+        // El servidor la tiene bloqueada: nada que reenviar.
+        SesionUsuario.bloqueoPendiente = false;
+      } else if (respuesta.statusCode == 200 &&
+          SesionUsuario.activa &&
+          SesionUsuario.bloqueada) {
+        await _sincronizarBloqueoLocal();
+      }
     } catch (_) {
       // Sin conexión: se reintenta en la próxima vuelta.
     } finally {
       _consultando = false;
+    }
+  }
+
+  // Esta sesión está bloqueada en pantalla pero el servidor la da por activa:
+  // o falta avisarle del bloqueo (no había conexión), o el usuario la
+  // desbloqueó desde otro dispositivo (web o escritorio).
+  Future<void> _sincronizarBloqueoLocal() async {
+    if (SesionUsuario.bloqueoPendiente) {
+      final respuesta = await ApiAutenticada.post('/sesion/bloquear', {});
+
+      if (respuesta.statusCode == 200) SesionUsuario.bloqueoPendiente = false;
+
+      return;
+    }
+
+    // Una respuesta en vuelo de antes del bloqueo no cuenta.
+    if (DateTime.now().difference(SesionUsuario.bloqueadaDesde) <
+        const Duration(seconds: 5)) {
+      return;
+    }
+
+    if (PantallaBloqueoPage.cerrarDesdeFuera?.call() == true) {
+      SesionUsuario.bloqueada = false;
+      SesionUsuario.registrarActividad();
     }
   }
 
@@ -198,6 +250,10 @@ void mostrarMensaje(BuildContext context, String mensaje) {
   );
 }
 
+// Bloquea la sesión de este navegador o aplicación. Las pestañas del mismo
+// navegador comparten la sesión, así que se bloquean juntas; otro navegador
+// u otra aplicación (por ejemplo la de escritorio) tiene su propia sesión y
+// su propio tiempo de inactividad.
 Future<void> bloquearSesion({
   bool notificarServidor = true,
   bool difundir = true,
@@ -209,6 +265,7 @@ Future<void> bloquearSesion({
   if (navegador == null) return;
 
   SesionUsuario.bloqueada = true;
+  SesionUsuario.bloqueadaDesde = DateTime.now();
 
   navegador.push(
     MaterialPageRoute(
@@ -222,9 +279,12 @@ Future<void> bloquearSesion({
   if (!notificarServidor) return;
 
   try {
-    await ApiAutenticada.post('/sesion/bloquear', {});
+    final respuesta = await ApiAutenticada.post('/sesion/bloquear', {});
+
+    SesionUsuario.bloqueoPendiente = respuesta.statusCode != 200;
   } catch (_) {
-    // La pantalla ya quedó bloqueada aunque el servidor no responda.
+    // La pantalla ya quedó bloqueada; se reintenta cuando haya conexión.
+    SesionUsuario.bloqueoPendiente = true;
   }
 }
 
@@ -243,6 +303,43 @@ Future<void> cerrarSesionPorOtraPestana() async {
     ),
     (route) => false,
   );
+}
+
+// Otra pestana del navegador tiene una sesion abierta: esta entra con la
+// misma, sin pedir usuario y contrasena. Asi no se pueden tener dos usuarios
+// distintos en el mismo navegador (en navegadores distintos si se puede).
+void adoptarSesionDeOtraPestana(Map<String, dynamic> datos) {
+  if (SesionUsuario.activa) return;
+
+  final token = datos['token'];
+  final usuario = datos['usuario'];
+  final rol = datos['rol'];
+
+  if (token is! String || usuario is! String || rol is! String) return;
+
+  final navegador = navegadorKey.currentState;
+
+  if (navegador == null) return;
+
+  SesionUsuario.iniciar(
+    token: token,
+    usuario: usuario,
+    rol: rol,
+    expiraEn: DateTime.tryParse(datos['expira_en']?.toString() ?? ''),
+    inactividadMinutos: (datos['inactividad'] as num?)?.toInt() ?? 5,
+  );
+
+  navegador.pushAndRemoveUntil(
+    MaterialPageRoute(
+      builder: (context) => PanelPrincipalPage(usuario: usuario, rol: rol),
+    ),
+    (route) => false,
+  );
+
+  // Si la sesion estaba bloqueada en la otra pestana, esta tambien.
+  if (datos['bloqueada'] == true) {
+    bloquearSesion(notificarServidor: false, difundir: false);
+  }
 }
 
 Future<void> cerrarSesion(BuildContext context) async {
@@ -634,6 +731,11 @@ class _LoginPageState extends State<LoginPage> {
 
     errorGeneral = widget.mensajeInicial;
 
+    // Si ya hay una sesion abierta en otra pestana de este navegador, se
+    // entra con esa misma. Solo se pregunta en una pestana nueva (sin aviso
+    // previo), para no recuperar una sesion que acaba de caducar.
+    if (widget.mensajeInicial == null) BloqueoPestanas.pedirSesion();
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       usuarioFocusNode.requestFocus();
     });
@@ -703,6 +805,9 @@ class _LoginPageState extends State<LoginPage> {
           inactividadMinutos:
               (datos['inactividad_minutos'] as num?)?.toInt() ?? 5,
         );
+
+        // Las demas pestanas de este navegador entran con esta misma sesion.
+        BloqueoPestanas.compartirSesion(SesionUsuario.comoMapa());
 
         Navigator.pushReplacement(
           context,
@@ -2420,6 +2525,11 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
 class PantallaBloqueoPage extends StatefulWidget {
   const PantallaBloqueoPage({super.key});
 
+  // Cierra la pantalla de bloqueo cuando la sesión se desbloqueó desde otro
+  // dispositivo. Devuelve false si no se pudo (por ejemplo, si aquí mismo
+  // se está desbloqueando).
+  static bool Function()? cerrarDesdeFuera;
+
   @override
   State<PantallaBloqueoPage> createState() => _PantallaBloqueoPageState();
 }
@@ -2429,7 +2539,24 @@ class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
 
   bool cargando = false;
   bool ocultar = true;
+  bool _cerrada = false;
   String? error;
+
+  @override
+  void initState() {
+    super.initState();
+
+    PantallaBloqueoPage.cerrarDesdeFuera = _cerrarDesdeFuera;
+  }
+
+  bool _cerrarDesdeFuera() {
+    if (!mounted || cargando || _cerrada) return false;
+
+    _cerrada = true;
+    Navigator.of(context).pop();
+
+    return true;
+  }
 
   Future<void> desbloquear() async {
     if (passwordController.text.isEmpty) {
@@ -2450,11 +2577,16 @@ class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
         {'password': passwordController.text},
       );
 
-      if (!mounted || !SesionUsuario.activa) return;
+      if (!mounted || !SesionUsuario.activa || _cerrada) return;
 
       if (respuesta.statusCode == 200) {
+        _cerrada = true;
+
         SesionUsuario.bloqueada = false;
         SesionUsuario.registrarActividad();
+
+        // Avisa a las demás pestañas para que se desbloqueen también.
+        BloqueoPestanas.avisarDesbloqueo();
 
         Navigator.of(context).pop();
         return;
@@ -2480,6 +2612,10 @@ class _PantallaBloqueoPageState extends State<PantallaBloqueoPage> {
 
   @override
   void dispose() {
+    if (PantallaBloqueoPage.cerrarDesdeFuera == _cerrarDesdeFuera) {
+      PantallaBloqueoPage.cerrarDesdeFuera = null;
+    }
+
     passwordController.dispose();
     super.dispose();
   }

@@ -11,6 +11,12 @@ class SesionUsuario {
   static DateTime? expiraEn;
 
   static bool bloqueada = false;
+
+  // Cuando se bloqueo esta sesion y si falta avisarle al servidor (por falta
+  // de conexion). Evita que una respuesta tardia desbloquee la pantalla.
+  static DateTime bloqueadaDesde = DateTime.fromMillisecondsSinceEpoch(0);
+  static bool bloqueoPendiente = false;
+
   static int inactividadMinutos = 5;
   static DateTime ultimaActividad = DateTime.now();
 
@@ -35,6 +41,18 @@ class SesionUsuario {
     ultimaActividad = DateTime.now();
   }
 
+  // Datos de la sesion para compartirla con otras pestanas del navegador.
+  static Map<String, dynamic> comoMapa() {
+    return {
+      'token': token,
+      'usuario': usuario,
+      'rol': rol,
+      'expira_en': expiraEn?.toIso8601String(),
+      'inactividad': inactividadMinutos,
+      'bloqueada': bloqueada,
+    };
+  }
+
   static void registrarActividad() {
     if (activa && !bloqueada) {
       ultimaActividad = DateTime.now();
@@ -47,6 +65,7 @@ class SesionUsuario {
     rol = null;
     expiraEn = null;
     bloqueada = false;
+    bloqueoPendiente = false;
   }
 
   static void invalidar(String mensaje) {

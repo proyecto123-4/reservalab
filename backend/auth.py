@@ -27,6 +27,77 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+# Motivo por el que se cerro cada sesion (por huella del token). Permite
+# decirle al usuario exactamente que paso cuando su sesion deja de valer.
+# Vive en memoria: si el servidor se reinicia se muestra el mensaje general.
+MOTIVOS_CIERRE: dict[str, tuple[datetime, str]] = {}
+
+MENSAJES_CIERRE = {
+    "otra_ventana": (
+        "Se cerró la sesión en otra ventana. "
+        "Inicia sesión nuevamente."
+    ),
+    "baja": (
+        "Tu cuenta fue dada de baja por un administrador. "
+        "Comunícate con un administrador si crees que es un error."
+    ),
+    "cuenta_modificada": (
+        "Un administrador modificó tu cuenta. "
+        "Inicia sesión nuevamente."
+    ),
+    "password_admin": (
+        "Un administrador cambió tu contraseña. "
+        "Inicia sesión con la nueva."
+    ),
+    "password_restablecida": (
+        "Tu contraseña fue restablecida. "
+        "Inicia sesión con la nueva."
+    ),
+    "eliminada": "Tu cuenta fue eliminada por un administrador.",
+    "expirada": "Tu sesión ha expirado. Inicia sesión nuevamente.",
+}
+
+MENSAJE_SESION_INVALIDA = (
+    "Tu sesión ya no es válida. Inicia sesión nuevamente."
+)
+
+
+def registrar_cierre(sesion: Sesion, motivo: str) -> None:
+    """Recuerda por que se cerro una sesion (para el mensaje al usuario)."""
+    MOTIVOS_CIERRE[sesion.token_hash] = (ahora_utc(), motivo)
+
+
+def cerrar_sesiones_usuario(
+    db: Session,
+    usuario_id: int,
+    motivo: str,
+    solo_vencidas: bool = False
+) -> int:
+    """Borra las sesiones del usuario y recuerda por que se cerraron."""
+    ahora = ahora_utc()
+
+    consulta = db.query(Sesion).filter(Sesion.usuario_id == usuario_id)
+
+    if solo_vencidas:
+        consulta = consulta.filter(Sesion.expira_en < ahora)
+
+    sesiones = consulta.all()
+
+    # Se olvidan los motivos viejos para que el diccionario no crezca.
+    limite = ahora - timedelta(hours=SESION_HORAS)
+
+    for clave in [
+        c for c, (cuando, _) in MOTIVOS_CIERRE.items() if cuando < limite
+    ]:
+        MOTIVOS_CIERRE.pop(clave, None)
+
+    for sesion in sesiones:
+        MOTIVOS_CIERRE[sesion.token_hash] = (ahora, motivo)
+        db.delete(sesion)
+
+    return len(sesiones)
+
+
 def get_db():
     db = SessionLocal()
     try:
@@ -64,14 +135,21 @@ def sesion_valida(
             headers={"WWW-Authenticate": "Bearer"}
         )
 
+    huella = hash_token(credenciales.credentials)
+
     sesion = db.query(Sesion).filter(
-        Sesion.token_hash == hash_token(credenciales.credentials)
+        Sesion.token_hash == huella
     ).first()
 
     if sesion is None:
+        cierre = MOTIVOS_CIERRE.get(huella)
+
         raise HTTPException(
             status_code=401,
-            detail="La sesión no es válida. Inicia sesión nuevamente.",
+            detail=MENSAJES_CIERRE.get(
+                cierre[1] if cierre else "",
+                MENSAJE_SESION_INVALIDA
+            ),
             headers={"WWW-Authenticate": "Bearer"}
         )
 
@@ -88,7 +166,7 @@ def sesion_valida(
     if sesion.usuario.estado != EstadoUsuario.ACTIVO:
         raise HTTPException(
             status_code=401,
-            detail="El usuario se encuentra inactivo",
+            detail="Tu cuenta se encuentra inactiva. Comunícate con un administrador.",
             headers={"WWW-Authenticate": "Bearer"}
         )
 
