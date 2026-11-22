@@ -652,13 +652,36 @@ Future<Uint8List> generarPdf(
   return documento.save();
 }
 
+// Tamanos de hoja que se pueden elegir para el PDF y la impresion.
+const List<String> tamanosHoja = ['A4', 'A3', 'Oficio', 'Carta'];
+
+// Oficio (Paraguay): 216 x 330 mm.
+PdfPageFormat formatoHoja(String tamano, {bool vertical = false}) {
+  final PdfPageFormat base = switch (tamano) {
+    'A3' => PdfPageFormat.a3,
+    'Carta' => PdfPageFormat.letter,
+    'Oficio' => const PdfPageFormat(
+        216 * PdfPageFormat.mm,
+        330 * PdfPageFormat.mm,
+      ),
+    _ => PdfPageFormat.a4,
+  };
+
+  return vertical ? base : base.landscape;
+}
+
 Future<void> guardarReportePdf(
   DatosReporte datos, {
   bool vertical = false,
+  String tamano = 'A4',
 }) async {
   await FileSaver.instance.saveFile(
     name: _nombreArchivo('reporte_reservas', datos.generado),
-    bytes: await generarPdf(datos, vertical: vertical),
+    bytes: await generarPdf(
+      datos,
+      vertical: vertical,
+      formato: formatoHoja(tamano, vertical: vertical),
+    ),
     fileExtension: 'pdf',
     mimeType: MimeType.pdf,
   );
@@ -668,13 +691,14 @@ Future<void> guardarReportePdf(
 Future<void> imprimirReporte(
   DatosReporte datos, {
   bool vertical = false,
+  String tamano = 'A4',
 }) async {
   await Printing.layoutPdf(
     name: _nombreArchivo('reporte_reservas', datos.generado),
-    format: vertical ? PdfPageFormat.a4 : PdfPageFormat.a4.landscape,
-    // Se vuelve a armar el documento con el tamano y la orientacion del
-    // papel elegido en el dialogo de impresion, para que el contenido se
-    // ajuste a la hoja.
+    format: formatoHoja(tamano, vertical: vertical),
+    // El documento se arma con el tamano de hoja elegido en el reporte (el
+    // pie de pagina queda al final de esa hoja). Si el sistema pide otro
+    // formato, se vuelve a armar para ese tamano.
     onLayout: (formato) => generarPdf(
       datos,
       vertical: vertical,

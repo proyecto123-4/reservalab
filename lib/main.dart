@@ -8100,8 +8100,6 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
 
   final recursoController = TextEditingController();
 
-  // Orientacion de la hoja para el PDF y la impresion.
-  bool hojaVertical = false;
 
   List<dynamic> reservas = [];
   bool cargando = true;
@@ -8395,8 +8393,10 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
 
     if (datos == null) return;
 
+    // El PDF se guarda directamente, sin preguntar nada (como el "guardar
+    // como PDF" de Word): hoja A4 vertical, que es el formato estandar.
     try {
-      await guardarReportePdf(datos, vertical: hojaVertical);
+      await guardarReportePdf(datos, vertical: true, tamano: 'A4');
 
       if (!mounted) return;
       mostrarMensaje(context, 'Reporte exportado a PDF correctamente');
@@ -8411,8 +8411,10 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
 
     if (datos == null) return;
 
+    // Se abre directamente el cuadro de impresion del sistema, sin pasar por
+    // ningun cuadro propio. El documento sale en A4 vertical.
     try {
-      await imprimirReporte(datos, vertical: hojaVertical);
+      await imprimirReporte(datos, vertical: true, tamano: 'A4');
     } catch (e) {
       if (!mounted) return;
       mostrarMensaje(context, 'No se pudo imprimir el reporte: $e');
@@ -8571,47 +8573,11 @@ class _ReporteReservasPageState extends State<ReporteReservasPage> {
       ],
     );
 
-    final selectorHoja = Wrap(
-      spacing: 8,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      alignment: amplio ? WrapAlignment.end : WrapAlignment.start,
-      children: [
-        Text(
-          'Hoja del PDF e impresión:',
-          style: TextStyle(fontSize: 13, color: colores.onSurfaceVariant),
-        ),
-        SegmentedButton<bool>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(
-              value: false,
-              icon: Icon(Icons.crop_landscape),
-              label: Text('Horizontal'),
-            ),
-            ButtonSegment(
-              value: true,
-              icon: Icon(Icons.crop_portrait),
-              label: Text('Vertical'),
-            ),
-          ],
-          selected: {hojaVertical},
-          onSelectionChanged: (valor) {
-            setState(() {
-              hojaVertical = valor.first;
-            });
-          },
-        ),
-      ],
-    );
-
     final botonExportar = Column(
       crossAxisAlignment:
           amplio ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
         botonesAccion,
-        const SizedBox(height: 10),
-        selectorHoja,
       ],
     );
 
