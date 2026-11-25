@@ -1842,6 +1842,8 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
       onSelected: (valor) {
         if (valor == 'descargar') {
           descargarEscritorio();
+        } else if (valor == 'tienda') {
+          abrirTiendaWindows();
         } else if (valor == 'bloquear') {
           bloquearSesion();
         } else if (valor == 'salir') {
@@ -1861,12 +1863,23 @@ class _PanelPrincipalPageState extends State<PanelPrincipalPage> {
         ),
         if (puedeDescargarEscritorio)
           const PopupMenuItem<String>(
+            value: 'tienda',
+            child: Row(
+              children: [
+                Icon(Icons.storefront),
+                SizedBox(width: 12),
+                Text('Instalar desde Microsoft Store'),
+              ],
+            ),
+          ),
+        if (puedeDescargarEscritorio)
+          const PopupMenuItem<String>(
             value: 'descargar',
             child: Row(
               children: [
                 Icon(Icons.download),
                 SizedBox(width: 12),
-                Text('Descargar app'),
+                Text('Descargar instalador (.exe)'),
               ],
             ),
           ),

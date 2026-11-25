@@ -3,6 +3,9 @@ import 'dart:js_interop';
 // Instalador de Windows, publicado junto con la web (carpeta web/descargas).
 const String _rutaDescarga = 'descargas/ReservaLab_Setup.exe';
 
+// Pagina de ReservaLab en Microsoft Store.
+const String _urlTienda = 'https://apps.microsoft.com/detail/9nsxxdwc6rxf';
+
 extension type _Navegador._(JSObject _) implements JSObject {
   external String get userAgent;
 }
@@ -11,6 +14,8 @@ extension type _Enlace._(JSObject _) implements JSObject {
   external set href(String valor);
 
   external set download(String valor);
+
+  external set target(String valor);
 
   external void click();
 }
@@ -39,6 +44,15 @@ bool get puedeDescargarEscritorio {
   } catch (_) {
     return false;
   }
+}
+
+// Abre la pagina de ReservaLab en Microsoft Store (instalacion sin avisos de
+// Windows y con actualizaciones automaticas).
+void abrirTiendaWindows() {
+  final enlace = _documento.createElement('a');
+  enlace.href = _urlTienda;
+  enlace.target = '_blank';
+  enlace.click();
 }
 
 // Descarga el instalador de la version de escritorio para Windows.

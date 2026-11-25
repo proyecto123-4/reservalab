@@ -9,8 +9,14 @@ COMO USAR EL SISTEMA (3 plataformas, mismos datos)
    Abrir en el navegador:  https://reservalab-frontend.onrender.com
 
 2) WINDOWS (escritorio)
-   - Desde la web (en Windows) usar el boton "Descargar version de escritorio",
-     o ejecutar ReservaLab_Setup.exe y seguir los pasos (no pide administrador).
+   - Recomendado: instalar desde Microsoft Store (sin avisos de Windows y con
+     actualizaciones automaticas). Abrir en Windows este enlace y apretar
+     "Obtener":  https://apps.microsoft.com/detail/9nsxxdwc6rxf
+     (tambien desde la web: menu de la cuenta > "Instalar desde Microsoft
+     Store").
+   - Alternativa sin Store: desde la web (en Windows) usar el menu de la cuenta
+     > "Descargar instalador (.exe)", o ejecutar ReservaLab_Setup.exe y seguir
+     los pasos (no pide administrador).
    - Si aparece "Windows protegio su PC": clic en "Mas informacion" y luego
      "Ejecutar de todas formas" (el instalador no esta firmado digitalmente).
    - Abrir ReservaLab desde el escritorio o el menu Inicio.
