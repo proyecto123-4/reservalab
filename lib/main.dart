@@ -1184,8 +1184,79 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
 
   bool cargando = false;
   bool validarAlEscribir = false;
+
+  // Paso 1: se pide solo el código. Paso 2 (codigoVerificado): se piden las
+  // contraseñas nuevas.
+  bool codigoVerificado = false;
   String? errorToken;
   String? errorPassword;
+
+  Future<void> verificarCodigo() async {
+    setState(() {
+      validarAlEscribir = true;
+    });
+
+    if (!_formKey.currentState!.validate()) {
+      tokenFocusNode.requestFocus();
+      return;
+    }
+
+    final token = tokenController.text.trim();
+
+    setState(() {
+      cargando = true;
+    });
+
+    try {
+      final respuesta = await http.post(
+        apiUri('/verificar-codigo-recuperacion'),
+        headers: _cabeceraJson,
+        body: jsonEncode({'token': token}),
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      final datos = decodificar(respuesta.body);
+
+      if (respuesta.statusCode == 200) {
+        setState(() {
+          codigoVerificado = true;
+          validarAlEscribir = false;
+          errorToken = null;
+        });
+
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) passwordFocusNode.requestFocus();
+        });
+      } else {
+        final errores = erroresDe(datos);
+
+        if (errores.containsKey('token')) {
+          setState(() {
+            errorToken = errores['token'];
+          });
+          tokenFocusNode.requestFocus();
+        } else {
+          mostrarMensaje(
+            context,
+            mensajeDe(datos, 'No se pudo verificar el código'),
+          );
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        cargando = false;
+      });
+
+      mostrarMensaje(context, 'No se pudo conectar con el servidor');
+    }
+  }
 
   Future<void> restablecerPassword() async {
     setState(() {
@@ -1194,10 +1265,6 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
 
     if (!_formKey.currentState!.validate()) {
       enfocarPrimerError([
-        (
-          tokenFocusNode,
-          () => Validadores.codigoRecuperacion(tokenController.text),
-        ),
         (
           passwordFocusNode,
           () => Validadores.password(
@@ -1259,18 +1326,25 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
       } else {
         final errores = erroresDe(datos);
 
-        if (errores.containsKey('token') ||
-            errores.containsKey('nueva_password')) {
+        if (errores.containsKey('token')) {
+          // El código venció mientras se escribía la contraseña: se vuelve
+          // al paso 1 mostrando el motivo.
           setState(() {
+            codigoVerificado = false;
+            validarAlEscribir = false;
             errorToken = errores['token'];
-            errorPassword = errores['nueva_password'];
+            passwordController.clear();
+            repetirPasswordController.clear();
           });
 
-          if (errorToken != null) {
-            tokenFocusNode.requestFocus();
-          } else {
-            passwordFocusNode.requestFocus();
-          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) tokenFocusNode.requestFocus();
+          });
+        } else if (errores.containsKey('nueva_password')) {
+          setState(() {
+            errorPassword = errores['nueva_password'];
+          });
+          passwordFocusNode.requestFocus();
         } else {
           mostrarMensaje(
             context,
@@ -1322,8 +1396,8 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
-                        Icons.password,
+                      Icon(
+                        codigoVerificado ? Icons.lock_reset : Icons.password,
                         size: 60,
                       ),
                       const SizedBox(height: 20),
@@ -1334,90 +1408,114 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
+                      const SizedBox(height: 12),
+                      Text(
+                        codigoVerificado
+                            ? 'Código verificado. Elige tu nueva contraseña.'
+                            : 'Introduce el código de recuperación que enviamos a tu correo.',
+                        textAlign: TextAlign.center,
+                      ),
                       const SizedBox(height: 24),
-                      CampoTexto(
-                        controller: tokenController,
-                        focusNode: tokenFocusNode,
-                        etiqueta: 'Código de recuperación',
-                        icono: Icons.key,
-                        validator: Validadores.codigoRecuperacion,
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: errorToken,
-                        onCambio: () {
-                          if (errorToken != null) {
-                            setState(() {
-                              errorToken = null;
-                            });
-                          }
-                        },
-                        onEnviar: (_) {
-                          passwordFocusNode.requestFocus();
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: passwordController,
-                        focusNode: passwordFocusNode,
-                        etiqueta: 'Nueva contraseña',
-                        icono: Icons.lock,
-                        esPassword: true,
-                        validator: (valor) => Validadores.password(
-                          valor,
-                          mensajeVacio: 'Introduce la nueva contraseña.',
+                      if (!codigoVerificado) ...[
+                        CampoTexto(
+                          controller: tokenController,
+                          focusNode: tokenFocusNode,
+                          etiqueta: 'Código de recuperación',
+                          icono: Icons.key,
+                          validator: Validadores.codigoRecuperacion,
+                          validarAlEscribir: validarAlEscribir,
+                          errorServidor: errorToken,
+                          accion: TextInputAction.done,
+                          onCambio: () {
+                            if (errorToken != null) {
+                              setState(() {
+                                errorToken = null;
+                              });
+                            }
+                          },
+                          onEnviar: (_) {
+                            verificarCodigo();
+                          },
                         ),
-                        validarAlEscribir: validarAlEscribir,
-                        errorServidor: errorPassword,
-                        onCambio: () {
-                          if (errorPassword != null) {
-                            setState(() {
-                              errorPassword = null;
-                            });
-                          }
-                        },
-                        onEnviar: (_) {
-                          repetirPasswordFocusNode.requestFocus();
-                        },
-                      ),
-                      RequisitosPassword(
-                        controller: passwordController,
-                        focusNode: passwordFocusNode,
-                      ),
-                      const SizedBox(height: 16),
-                      CampoTexto(
-                        controller: repetirPasswordController,
-                        focusNode: repetirPasswordFocusNode,
-                        etiqueta: 'Repetir nueva contraseña',
-                        icono: Icons.lock_outline,
-                        esPassword: true,
-                        validator: (valor) => Validadores.repetirPassword(
-                          valor,
-                          passwordController.text,
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton(
+                            onPressed: cargando ? null : verificarCodigo,
+                            child: cargando
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Text('Verificar código'),
+                          ),
                         ),
-                        validarAlEscribir: validarAlEscribir,
-                        accion: TextInputAction.done,
-                        revalidarCuando: passwordController,
-                        onEnviar: (_) {
-                          restablecerPassword();
-                        },
-                      ),
-                      const SizedBox(height: 20),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          onPressed: cargando ? null : restablecerPassword,
-                          child: cargando
-                              ? const SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Text(
-                                  'Restablecer contraseña',
-                                ),
+                      ] else ...[
+                        CampoTexto(
+                          controller: passwordController,
+                          focusNode: passwordFocusNode,
+                          etiqueta: 'Nueva contraseña',
+                          icono: Icons.lock,
+                          esPassword: true,
+                          validator: (valor) => Validadores.password(
+                            valor,
+                            mensajeVacio: 'Introduce la nueva contraseña.',
+                          ),
+                          validarAlEscribir: validarAlEscribir,
+                          errorServidor: errorPassword,
+                          onCambio: () {
+                            if (errorPassword != null) {
+                              setState(() {
+                                errorPassword = null;
+                              });
+                            }
+                          },
+                          onEnviar: (_) {
+                            repetirPasswordFocusNode.requestFocus();
+                          },
                         ),
-                      ),
+                        RequisitosPassword(
+                          controller: passwordController,
+                          focusNode: passwordFocusNode,
+                        ),
+                        const SizedBox(height: 16),
+                        CampoTexto(
+                          controller: repetirPasswordController,
+                          focusNode: repetirPasswordFocusNode,
+                          etiqueta: 'Repetir nueva contraseña',
+                          icono: Icons.lock_outline,
+                          esPassword: true,
+                          validator: (valor) => Validadores.repetirPassword(
+                            valor,
+                            passwordController.text,
+                          ),
+                          validarAlEscribir: validarAlEscribir,
+                          accion: TextInputAction.done,
+                          revalidarCuando: passwordController,
+                          onEnviar: (_) {
+                            restablecerPassword();
+                          },
+                        ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton(
+                            onPressed: cargando ? null : restablecerPassword,
+                            child: cargando
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Text('Restablecer contraseña'),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

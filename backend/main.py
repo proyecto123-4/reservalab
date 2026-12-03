@@ -304,6 +304,15 @@ class DesbloquearRequest(BaseModel):
     password: str
 
 
+class VerificarCodigoRequest(BaseModel):
+    token: str
+
+    @field_validator("token")
+    @classmethod
+    def validar_token(cls, valor: str) -> str:
+        return texto_obligatorio(valor)
+
+
 class RestablecerPasswordRequest(BaseModel):
     token: str
     nueva_password: str
@@ -2218,6 +2227,27 @@ Equipo ReservaLab
     return {
         "mensaje": "Se ha enviado un código de recuperación al correo asociado a la cuenta."
     }
+
+
+@app.post("/verificar-codigo-recuperacion")
+def verificar_codigo_recuperacion(
+    datos: VerificarCodigoRequest,
+    db: Session = Depends(get_db)
+):
+    usuario = db.query(Usuario).filter(
+        Usuario.reset_token == datos.token
+    ).first()
+
+    if not usuario:
+        raise ErrorCampo("token", "Token de recuperación inválido")
+
+    if (
+        not usuario.reset_token_expira
+        or usuario.reset_token_expira < datetime.utcnow()
+    ):
+        raise ErrorCampo("token", "El token de recuperación ha expirado")
+
+    return {"mensaje": "Código verificado correctamente"}
 
 
 @app.post("/restablecer-password")
