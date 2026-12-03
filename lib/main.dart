@@ -10,6 +10,7 @@ import 'bloqueo_pestanas.dart';
 import 'config.dart';
 import 'descarga_escritorio.dart';
 import 'exportar_reporte.dart';
+import 'fondo_acceso.dart';
 import 'sesion.dart';
 import 'validadores.dart';
 
@@ -91,7 +92,7 @@ class ReservaLabApp extends StatelessWidget {
       title: 'ReservaLab',
       theme: ThemeData(
         colorSchemeSeed: const Color(0xFF6750A4),
-        scaffoldBackgroundColor: const Color(0xFFFEF7FF),
+        scaffoldBackgroundColor: const Color(0xFFE9EAEF),
         useMaterial3: true,
       ),
       builder: (context, child) {
@@ -854,7 +855,13 @@ class _LoginPageState extends State<LoginPage> {
           child: SizedBox(
             width: 400,
             child: Card(
-              elevation: 4,
+              elevation: 16,
+              color: colorTarjetaAcceso,
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.black,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(32),
                 child: Form(
@@ -959,7 +966,7 @@ class _LoginPageState extends State<LoginPage> {
             ),
           ),
         ),
-      ),
+      ).conFondoAcceso(),
     );
   }
 }
@@ -1066,7 +1073,12 @@ class _RecuperarPasswordPageState extends State<RecuperarPasswordPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         title: const Text(
           'Recuperar contraseña',
         ),
@@ -1077,7 +1089,13 @@ class _RecuperarPasswordPageState extends State<RecuperarPasswordPage> {
           child: SizedBox(
             width: 400,
             child: Card(
-              elevation: 4,
+              elevation: 16,
+              color: colorTarjetaAcceso,
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.black,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(32),
                 child: Form(
@@ -1158,7 +1176,7 @@ class _RecuperarPasswordPageState extends State<RecuperarPasswordPage> {
             ),
           ),
         ),
-      ),
+      ).conFondoAcceso(),
     );
   }
 }
@@ -1377,7 +1395,12 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         title: const Text(
           'Restablecer contraseña',
         ),
@@ -1388,7 +1411,13 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
           child: SizedBox(
             width: 400,
             child: Card(
-              elevation: 4,
+              elevation: 16,
+              color: colorTarjetaAcceso,
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.black,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(32),
                 child: Form(
@@ -1523,7 +1552,7 @@ class _RestablecerPasswordPageState extends State<RestablecerPasswordPage> {
             ),
           ),
         ),
-      ),
+      ).conFondoAcceso(),
     );
   }
 }
