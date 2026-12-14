@@ -107,7 +107,7 @@ msix_config:
   publisher_display_name: ReservaLab
   identity_name: ReservaLab.ReservaLab
   publisher: CN=68CAC6FA-E3EA-4662-91DB-E879FE877FA2
-  msix_version: 1.0.0.0
+  msix_version: 1.0.1.0
   logo_path: assets\logo.png
   capabilities: internetClient
   languages: es-ES
